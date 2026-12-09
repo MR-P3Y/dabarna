@@ -124,8 +124,21 @@ class ApiClient:
     async def get_game(self, game_id: int) -> dict:
         return await self._request("GET", f"/games/{game_id}")
 
-    async def get_game_state(self, game_id: int, last_n: int = 12) -> dict:
-        return await self._request("GET", f"/games/{game_id}/state", params={"last_n": last_n})
+    async def get_game_state(
+        self,
+        game_id: int,
+        last_n: int = 12,
+        *,
+        include_counts: bool = False,
+    ) -> dict:
+        params: dict[str, int | str] = {"last_n": last_n}
+        if include_counts:
+            params["include_counts"] = "true"
+        return await self._request(
+            "GET",
+            f"/games/{game_id}/state",
+            params=params,
+        )
 
     async def get_active_game_for_group(self, tg_group_id: int, *, tg_topic_id: int | None = None) -> dict:
         params: dict[str, int] | None = None
