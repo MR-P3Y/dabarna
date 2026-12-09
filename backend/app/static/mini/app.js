@@ -6293,6 +6293,8 @@ async function closeSystemLobby(gid) {
     const reported = st.refund_total;
     if (typeof reported !== "number" || reported < Number(game.sold_amount || 0)) {
       showToast("لغو بازی تأیید شد؛ جزئیات بازپرداخت باید در گزارش مالی بررسی شود.", "error");
+    } else if (st.notification_status_unknown === true) {
+      showToast("لغو و بازپرداخت ثبت شد؛ وضعیت ارسال اعلان نامشخص است. گزارش را بررسی کنید.", "error");
     } else {
       showToast("بازی لغو شد؛ بازپرداخت گزارش‌شده: " + toman(reported) +
         " | اعلان ناموفق: " + Number(st.notify_failed || 0), "success");
