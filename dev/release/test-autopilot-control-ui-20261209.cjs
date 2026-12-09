@@ -65,7 +65,7 @@ async function test(source) {
 
   const game={id:107,status:"LOBBY",execution_source:"SYSTEM",can_manage:true,sold_amount:27000};
   const closeCalls=[],closeToasts=[];
-  let reason="تعمیرات",confirm=true,closeFail=false,closeRefreshes=0,closeDelay=null;
+  let reason="تعمیرات",confirm=true,closeFail=false,closeRefreshes=0,closeDelay=null,refundReport=27000;
   const close=new Function("deps",[
     "const {window,apiFetch,showToast,localizeApiError,toman,idem,renderSystemGameClocks,refreshSystemGameClocks,refreshAdminGames,refreshWallet,refreshCards}=deps;",
     "let systemGameClockRows=[];const systemLobbyClosePending=new Set();",
@@ -76,7 +76,7 @@ async function test(source) {
     async apiFetch(path,options){
       closeCalls.push({path,...options});if(closeDelay)await closeDelay;
       if(closeFail)throw Error("game already started");
-      return {ok:true,game:{status:"ENDED"},refund_notify:{refund_total:27000,notify_failed:0}};
+      return {ok:true,game:{status:"ENDED"},refund_notify:{refund_total:refundReport,notify_failed:0}};
     },
     showToast(...args){closeToasts.push(args);},localizeApiError:String,toman:String,idem:prefix=>prefix+"_test",
     renderSystemGameClocks(){},async refreshSystemGameClocks(){closeRefreshes++;},
@@ -101,7 +101,38 @@ async function test(source) {
   assert(call.path==="/mini-api/admin/games/107/close-lobby" && call.method==="POST","Wrong close route");
   assert(call.body.cancel_reason==="تعمیرات" && call.body.idempotency_key,"Missing reason/idempotency");
   assert(close.rows().length===0 && closeToasts.at(-1)[1]==="success" && !close.pending.has(107) && closeRefreshes===2,"Close not reconciled");
+  close.setRows([game]);closeDelay=null;refundReport=0;
+  await close.closeSystemLobby(107);
+  assert(close.rows().length===0 && closeToasts.at(-1)[1]==="error","Incomplete refund report should require financial verification");
   console.log("SYSTEM_LOBBY_CLOSE_UI=PASS");
+
+  let seconds=30,rebuilds=0,markup="",listenerCount=0;
+  const labels={".system-clock-status":{textContent:""},".system-clock-digits":{textContent:""},".system-clock-fill":{style:{}}};
+  const timerCard={className:"",querySelector(selector){return labels[selector];}};
+  const root={
+    dataset:{},
+    get innerHTML(){return markup;},
+    set innerHTML(value){markup=value;rebuilds++;},
+    querySelectorAll(){return [timerCard];},
+    addEventListener(){listenerCount++;}
+  };
+  const clocks=new Function("deps",[
+    "const {getEl,systemGameClockView,toFaDigits,toman,safeText,autopilotLevelLabel,canCloseSystemLobby}=deps;",
+    "let systemGameClockRows=deps.rows;let systemGameClockRuntimeReady=true;let systemGameDrawWorkerReady=true;const systemLobbyClosePending=new Set();",
+    block("function renderSystemGameClocks(","const autopilotCheckLabels"),
+    "return {renderSystemGameClocks,pending:systemLobbyClosePending};"
+  ].join("\n"))({
+    rows:[game],getEl:()=>root,systemGameClockView:()=>({kind:"counting",label:"countdown",secs:seconds}),
+    toFaDigits:String,toman:String,safeText:String,autopilotLevelLabel:()=> "LOW",
+    canCloseSystemLobby:close.canCloseSystemLobby
+  });
+  clocks.renderSystemGameClocks();
+  assert(rebuilds===1 && markup.includes('data-system-close="107"'),"Cancel button not rendered");
+  seconds=29;clocks.renderSystemGameClocks();
+  assert(rebuilds===1 && labels[".system-clock-digits"].textContent==="00:29" && listenerCount===1,"Timer destroyed interactive controls");
+  clocks.pending.add(107);clocks.renderSystemGameClocks();
+  assert(rebuilds===2 && markup.includes('data-system-close="107" disabled'),"Pending cancellation not reflected");
+  console.log("SYSTEM_CLOCK_STABLE=PASS");
   console.log("AUTOPILOT_UI_REGRESSION=PASS");
 }
 
