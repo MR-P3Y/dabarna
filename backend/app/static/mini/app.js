@@ -6285,8 +6285,13 @@ async function closeSystemLobby(gid) {
     }
     systemGameClockRows = systemGameClockRows.filter(row => Number(row.id) !== gid);
     const st = out.refund_notify || {};
-    showToast("بازی لغو شد؛ بازپرداخت گزارش‌شده: " + toman(Number(st.refund_total || 0)) +
-      " | اعلان ناموفق: " + Number(st.notify_failed || 0), "success");
+    const reported = st.refund_total;
+    if (typeof reported !== "number" || reported < Number(game.sold_amount || 0)) {
+      showToast("لغو بازی تأیید شد؛ جزئیات بازپرداخت باید در گزارش مالی بررسی شود.", "error");
+    } else {
+      showToast("بازی لغو شد؛ بازپرداخت گزارش‌شده: " + toman(reported) +
+        " | اعلان ناموفق: " + Number(st.notify_failed || 0), "success");
+    }
   } catch (err) {
     showToast(localizeApiError(err?.message || err), "error");
   } finally {
@@ -6308,18 +6313,45 @@ function renderSystemGameClocks() {
       closeSystemLobby(Number(btn.dataset.systemClose)).catch(err => showToast(localizeApiError(err?.message || err), "error"));
     });
   }
+  // A one-second timer must not destroy the button a manager is pressing.
+  // Rebuild only for server-data/permission changes or a pending close.
+  const signature = JSON.stringify([
+    systemGameClockRows, systemGameClockRuntimeReady, systemGameDrawWorkerReady,
+    [...systemLobbyClosePending].sort((a, b) => a - b),
+  ]);
   if (!systemGameClockRows.length) {
-    root.innerHTML = '<div class="empty">فعلاً بازی سیستمی فعالی وجود ندارد.</div>';
+    if (root.dataset.systemClockSignature !== signature) {
+      root.innerHTML = '<div class="empty">فعلاً بازی سیستمی فعالی وجود ندارد.</div>';
+      root.dataset.systemClockSignature = signature;
+    }
     return;
   }
-  root.innerHTML = systemGameClockRows.map((game) => {
+  const clockView = (game) => {
     const view = systemGameClockView(game);
-    const gid = Number(game.id || 0);
     const total = Math.max(5, Number(game.countdown_seconds || 30));
     const frac = view.secs == null ? 0 : Math.max(0, Math.min(100, view.secs / total * 100));
     const digits = view.secs == null ? "—:—" :
       toFaDigits(String(Math.floor(view.secs / 60)).padStart(2, "0") + ":" + String(view.secs % 60).padStart(2, "0"));
-    return '<div class="system-clock-card system-clock-' + view.kind + '">' +
+    return { view, frac, digits };
+  };
+  if (root.dataset.systemClockSignature === signature) {
+    const cards = root.querySelectorAll("[data-system-clock-id]");
+    if (cards.length === systemGameClockRows.length) {
+      cards.forEach((card, index) => {
+        const { view, frac, digits } = clockView(systemGameClockRows[index]);
+        card.className = "system-clock-card system-clock-" + view.kind;
+        card.querySelector(".system-clock-status").textContent = view.label;
+        card.querySelector(".system-clock-digits").textContent = digits;
+        card.querySelector(".system-clock-fill").style.width = frac.toFixed(1) + "%";
+      });
+      return;
+    }
+  }
+  root.dataset.systemClockSignature = signature;
+  root.innerHTML = systemGameClockRows.map((game) => {
+    const { view, frac, digits } = clockView(game);
+    const gid = Number(game.id || 0);
+    return '<div class="system-clock-card system-clock-' + view.kind + '" data-system-clock-id="' + gid + '">' +
       '<div class="system-clock-card-head"><strong>' + safeText(autopilotLevelLabel(game.game_level)) + ' • بازی ' + safeText(game.display_code || toFaDigits(gid)) +
       '</strong><span class="system-clock-status">' + safeText(view.label) + '</span></div>' +
       '<div class="system-clock-digits" role="timer" aria-label="شمارش معکوس شروع">' + safeText(digits) + '</div>' +
