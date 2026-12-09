@@ -625,6 +625,10 @@ class MiniAdminAutoDrawStartIn(BaseModel):
     interval_seconds: int = Field(default=10)
 
 
+class MiniAutopilotMaintenanceIn(BaseModel):
+    paused: bool = Field(strict=True)
+
+
 class MiniAutopilotConfigUpdateIn(BaseModel):
     enabled: bool | None = None
     scheduler_mode: str | None = None
@@ -900,6 +904,7 @@ def mini_admin_autopilot_readiness(
     group_id = cfg.USER_FORUM_CHAT_ID or cfg.DEFAULT_TG_GROUP_ID
     system_user_id = cfg.GAME_AUTOPILOT_SYSTEM_USER_ID
     system_user_ok = bool(system_user_id is not None and db.get(User, int(system_user_id)))
+    maintenance_paused = GameAutopilotConfigService.maintenance_paused(db)
     levels = []
     for config in GameAutopilotConfigService.list(db):
         level = str(config.level).upper()
@@ -907,6 +912,7 @@ def mini_admin_autopilot_readiness(
         conditions = {
             "level_enabled": bool(int(config.enabled or 0)),
             "runtime_enabled": bool(cfg.GAME_AUTOPILOT_RUNTIME_ENABLED),
+            "maintenance_clear": not maintenance_paused,
             "auto_draw_worker": bool(cfg.GAME_AUTO_DRAW_ENABLED),
             "group_configured": group_id is not None,
             "topic_configured": topic_id is not None,
@@ -939,18 +945,44 @@ def mini_admin_autopilot_readiness(
             "blocked_by_manual_game": bool(active and str(active.execution_source or "ADMIN").upper() != "SYSTEM"),
         })
     return {"server_now": datetime.now(timezone.utc).isoformat(), "levels": levels,
-            "this_endpoint_starts_games": False}
+            "maintenance_paused": maintenance_paused, "this_endpoint_starts_games": False}
 
 
 @router.get("/admin/autopilot/runtime")
 def mini_admin_autopilot_runtime(
     ident: MiniAdminIdentity = Depends(get_mini_admin_identity),
+    db: Session = Depends(get_db),
 ):
     _mini_require_game_role(ident)
     return {
         "runtime_enabled": bool(cfg.GAME_AUTOPILOT_RUNTIME_ENABLED),
         "auto_draw_enabled": bool(cfg.GAME_AUTO_DRAW_ENABLED),
+        "maintenance_paused": GameAutopilotConfigService.maintenance_paused(db),
+        "can_manage_maintenance": bool(ident.is_super_admin),
     }
+
+
+@router.put("/admin/autopilot/maintenance")
+def mini_admin_set_autopilot_maintenance(
+    payload: MiniAutopilotMaintenanceIn,
+    request: Request,
+    ident: MiniAdminIdentity = Depends(get_mini_admin_identity),
+    db: Session = Depends(get_db),
+):
+    if not ident.is_super_admin:
+        raise HTTPException(status_code=403, detail="super admin required")
+    result = GameAutopilotConfigService.set_maintenance(db, paused=payload.paused)
+    AdminAuditService.record(
+        db,
+        admin=_mini_to_admin_identity(ident),
+        action="autopilot.maintenance.update",
+        target_type="autopilot",
+        target_id=None,
+        request=request,
+        details=result,
+    )
+    db.commit()
+    return {"ok": True, **result}
 
 
 @router.get("/admin/autopilot/config")
