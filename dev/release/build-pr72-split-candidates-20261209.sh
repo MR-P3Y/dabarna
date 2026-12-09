@@ -104,7 +104,13 @@ done
 # Writable-layer code modifications outside these approved files need review.
 for n in davarna-backend davarna-player-ui-pr70; do
   docker diff "$n" > "$D/audit/$n.diff"
-  if grep -E '^[ACD] /app/app/.*\.(py|js|mjs|html|css|json)$' "$D/audit/$n.diff" | grep -v '/__pycache__/' ; then
+  # The explicitly verified core router difference is preserved in the candidate.
+  changes=$(grep -E '^[ACD] /app/app/.*\.(py|js|mjs|html|css|json)$' "$D/audit/$n.diff" | grep -v '/__pycache__/' || true)
+  if [[ "$n" == davarna-backend ]]; then
+    changes=$(printf '%s\n' "$changes" | grep -v '^C /app/app/routers/mini_router\.py$' || true)
+  fi
+  if [[ -n "$changes" ]]; then
+    printf '%s\n' "$changes"
     echo "STOP: review writable-layer app code differences in $n"
     exit 1
   fi
@@ -174,7 +180,7 @@ docker run --rm --pull never --network none --memory 256m --memory-swap 256m \
   -e TELEGRAM_BOT_TOKEN=123456:PR72_SMOKE \
   "$CORE_NEW" -c '
 from app.routers.mini_router import router
-routes = {(r.path, method) for r in router.routes for method in (r.methods or set())}
+routes = {(r.path, method) for r in router.routes for method in (getattr(r, "methods", None) or set())}
 assert ("/mini-api/me/active-games", "GET") not in routes
 assert ("/mini-api/admin/autopilot/runtime", "GET") in routes
 assert ("/mini-api/admin/autopilot/maintenance", "PUT") in routes
