@@ -6229,9 +6229,14 @@ async function refreshAdminBootstrap() {
 let systemGameClockTicker = null;
 let systemGameClockLastSync = 0;
 let systemGameClockRows = [];
+const systemLobbyClosePending = new Set();
 let systemGameClockRuntimeReady = false;
 let systemGameDrawWorkerReady = false;
 let systemGameClockOffsetMs = 0;
+let systemClockRefreshSequence = 0;
+let autopilotMaintenanceRuntime = null;
+let autopilotMaintenanceBusy = false;
+let autopilotMaintenanceEpoch = 0;
 
 function systemGameClockView(game, now = Date.now() + systemGameClockOffsetMs) {
   const status = String(game.status || "").toUpperCase();
@@ -6243,8 +6248,9 @@ function systemGameClockView(game, now = Date.now() + systemGameClockOffsetMs) {
     return { kind: "running", label: interval ? "Calling numbers • Every " + toFaDigits(interval) + " seconds" : "Game in progress", secs: null };
   }
   if (status !== "LOBBY") return { kind: "ended", label: "Ended", secs: null };
-  if (!Number.isFinite(scheduled)) return { kind: "waiting", label: "Waiting for minimum players", secs: null };
+  if (autopilotMaintenanceRuntime?.maintenance_paused === true) return { kind: "waiting", label: "Scheduler paused for maintenance", secs: null };
   if (!systemGameClockRuntimeReady) return { kind: "waiting", label: "Automatic scheduler is disabled", secs: null };
+  if (!Number.isFinite(scheduled)) return { kind: "waiting", label: "Waiting for minimum players", secs: null };
   if (!game.countdown_enabled) return { kind: "waiting", label: "Waiting for game readiness", secs: null };
   const remaining = Math.max(0, Math.ceil((scheduled - now) / 1000));
   return remaining > 0
@@ -6252,33 +6258,124 @@ function systemGameClockView(game, now = Date.now() + systemGameClockOffsetMs) {
     : { kind: "pending", label: "Start time reached • Awaiting server confirmation", secs: 0 };
 }
 
+function canCloseSystemLobby(game) {
+  return Boolean(game?.can_manage === true &&
+    String(game.execution_source || "").toUpperCase() === "SYSTEM" &&
+    String(game.status || "").toUpperCase() === "LOBBY" &&
+    Number.isSafeInteger(Number(game.id)) && Number(game.id) > 0);
+}
+
+async function closeSystemLobby(gid) {
+  const game = systemGameClockRows.find(row => Number(row.id) === gid);
+  if (!canCloseSystemLobby(game) || systemLobbyClosePending.has(gid)) return;
+  const rawReason = window.prompt("Enter the reason for cancelling automatic game #" + gid + ":");
+  if (rawReason == null) return;
+  const reason = rawReason.trim();
+  if (reason.length < 3 || reason.length > 200) {
+    showToast("Cancellation reason must be 3–200 characters.", "error");
+    return;
+  }
+  const estimate = toman(Number(game.sold_amount || 0));
+  if (!window.confirm("Cancel automatic game #" + gid + "?\nCurrent sales: " +
+      estimate + "\nAll purchases recorded before cancellation will be refunded as calculated by the server.\nIf the level is enabled, another game may be created automatically.")) return;
+  systemLobbyClosePending.add(gid);
+  renderSystemGameClocks();
+  try {
+    const out = await apiFetch("/mini-api/admin/games/" + gid + "/close-lobby", {
+      method: "POST",
+      body: { cancel_reason: reason, idempotency_key: idem("mini_system_close_lobby") },
+    });
+    if (out?.ok !== true || String(out?.game?.status || "").toUpperCase() !== "ENDED") {
+      throw new Error("The server did not confirm cancellation.");
+    }
+    systemGameClockRows = systemGameClockRows.filter(row => Number(row.id) !== gid);
+    const st = out.refund_notify || {};
+    const reported = st.refund_total;
+    if (typeof reported !== "number" || reported < Number(game.sold_amount || 0)) {
+      showToast("Cancellation confirmed; verify refund details in the financial report.", "error");
+    } else if (st.notification_status_unknown === true) {
+      showToast("Cancellation and refund recorded; notification delivery is unknown. Check the report.", "error");
+    } else {
+      showToast("Game cancelled; reported refund: " + toman(reported) +
+        " | Failed notices: " + Number(st.notify_failed || 0), "success");
+    }
+  } catch (err) {
+    showToast(localizeApiError(err?.message || err), "error");
+  } finally {
+    // Reconcile after an ambiguous failure before allowing another operation.
+    await Promise.allSettled([refreshSystemGameClocks(), refreshAdminGames(), refreshWallet(), refreshCards({ silent: true })]);
+    systemLobbyClosePending.delete(gid);
+    renderSystemGameClocks();
+  }
+}
+
 function renderSystemGameClocks() {
   const root = getEl("adminSystemGameClocks");
   if (!root) return;
+  if (!root.dataset.systemCloseBound) {
+    root.dataset.systemCloseBound = "1";
+    root.addEventListener("click", (ev) => {
+      const btn = ev.target?.closest?.("[data-system-close]");
+      if (!btn || btn.disabled) return;
+      closeSystemLobby(Number(btn.dataset.systemClose)).catch(err => showToast(localizeApiError(err?.message || err), "error"));
+    });
+  }
+  // A one-second timer must not destroy the button a manager is pressing.
+  // Rebuild only for server-data/permission changes or a pending close.
+  const signature = JSON.stringify([
+    systemGameClockRows, systemGameClockRuntimeReady, systemGameDrawWorkerReady,
+    [...systemLobbyClosePending].sort((a, b) => a - b),
+  ]);
   if (!systemGameClockRows.length) {
-    root.innerHTML = "<div class=\"empty\">No active system games right now.</div>";
+    if (root.dataset.systemClockSignature !== signature) {
+      root.innerHTML = '<div class="empty">No active system games right now.</div>';
+      root.dataset.systemClockSignature = signature;
+    }
     return;
   }
-  root.innerHTML = systemGameClockRows.map((game) => {
+  const clockView = (game) => {
     const view = systemGameClockView(game);
-    const gid = Number(game.id || 0);
     const total = Math.max(5, Number(game.countdown_seconds || 30));
     const frac = view.secs == null ? 0 : Math.max(0, Math.min(100, view.secs / total * 100));
     const digits = view.secs == null ? "—:—" :
       toFaDigits(String(Math.floor(view.secs / 60)).padStart(2, "0") + ":" + String(view.secs % 60).padStart(2, "0"));
-    return '<div class="system-clock-card system-clock-' + view.kind + '">' +
-      '<div class="system-clock-card-head"><strong>' + safeText(autopilotLevelLabel(game.game_level)) + " • Game " + safeText(game.display_code || toFaDigits(gid)) +
+    return { view, frac, digits };
+  };
+  if (root.dataset.systemClockSignature === signature) {
+    const cards = root.querySelectorAll("[data-system-clock-id]");
+    if (cards.length === systemGameClockRows.length) {
+      cards.forEach((card, index) => {
+        const { view, frac, digits } = clockView(systemGameClockRows[index]);
+        card.className = "system-clock-card system-clock-" + view.kind;
+        card.querySelector(".system-clock-status").textContent = view.label;
+        card.querySelector(".system-clock-digits").textContent = digits;
+        card.querySelector(".system-clock-fill").style.width = frac.toFixed(1) + "%";
+      });
+      return;
+    }
+  }
+  root.dataset.systemClockSignature = signature;
+  root.innerHTML = systemGameClockRows.map((game) => {
+    const { view, frac, digits } = clockView(game);
+    const gid = Number(game.id || 0);
+    return '<div class="system-clock-card system-clock-' + view.kind + '" data-system-clock-id="' + gid + '">' +
+      '<div class="system-clock-card-head"><strong>' + safeText(autopilotLevelLabel(game.game_level)) + ' • Game ' + safeText(game.display_code || toFaDigits(gid)) +
       '</strong><span class="system-clock-status">' + safeText(view.label) + '</span></div>' +
-      "<div class=\"system-clock-digits\" role=\"timer\" aria-label=\"Start countdown\">" + safeText(digits) + '</div>' +
+      '<div class="system-clock-digits" role="timer" aria-label="Start countdown">' + safeText(digits) + '</div>' +
       '<div class="system-clock-track"><div class="system-clock-fill" style="width:' + frac.toFixed(1) + '%"></div></div>' +
-      "<div class=\"system-clock-foot\"><span>Card price: " + safeText(toman(game.card_price || 0)) + '</span>' +
-      '<span>' + (systemGameClockRuntimeReady ? "Scheduling active" : "Scheduler status: disabled or unknown") + '</span></div></div>';
+      '<div class="system-clock-foot"><span>Card price: ' + safeText(toman(game.card_price || 0)) + '</span>' +
+      '<span>' + (systemGameClockRuntimeReady ? "Scheduling active" : "Scheduler status: disabled or unknown") + '</span></div>' +
+      (canCloseSystemLobby(game) ? '<div class="admin-item-actions"><span class="meta">Current sales: ' +
+        safeText(toman(Number(game.sold_amount || 0))) + '</span><button type="button" class="small-btn" data-system-close="' +
+        gid + '"' + (systemLobbyClosePending.has(gid) ? ' disabled' : '') + '>' +
+        (systemLobbyClosePending.has(gid) ? "Checking..." : "Cancel game and refund") + '</button></div>' : '') + '</div>';
   }).join("");
 }
 
 const autopilotCheckLabels = {
   level_enabled: "Level enabled",
   runtime_enabled: "System scheduler enabled",
+  maintenance_clear: "Maintenance pause is off",
   auto_draw_worker: "Number caller enabled",
   group_configured: "Telegram group",
   topic_configured: "Level topic",
@@ -6297,30 +6394,99 @@ function renderAutopilotReadiness(payload) {
     const checks = Object.entries(item.checks || {});
     const missing = checks.filter(([, ok]) => !ok).map(([name]) => autopilotCheckLabels[name] || name);
     const active = item.active_game_id
-      ? " • Game #" + safeText(toFaDigits(item.active_game_id)) + ' (' + safeText(statusLabel(item.active_game_status)) + ')' : '';
+      ? ' • Game #' + safeText(toFaDigits(item.active_game_id)) + ' (' + safeText(statusLabel(item.active_game_status)) + ')' : '';
     const blocked = item.blocked_by_manual_game ? " • A manual game is occupying this level" : "";
     return '<div class="system-clock-card">' +
       '<strong>' + safeText(autopilotLevelLabel(item.level)) + '</strong>' +
-      '<div class="meta">' + (item.existing_system_game ? "System game active; the next game will be created after this round ends" : item.ready_to_generate ? "Ready to create a game" : "Configuration needed or waiting for the level to become available") +
+      '<div class="meta">' + (payload?.maintenance_paused === true ? 'Maintenance pause is active; automatic creation and start are paused' : item.existing_system_game ? 'System game active; the next game will be created after this round ends' : item.ready_to_generate ? 'Ready to create a game' : 'Configuration needed or waiting for the level to become available') +
       active + blocked + '</div>' +
-      '<div class="meta">' + (missing.length ? "Remaining items: " + safeText(missing.join('، ')) : "All basic checks passed") +
+      '<div class="meta">' + (missing.length ? 'Remaining items: ' + safeText(missing.join(', ')) : 'All basic checks passed') +
       '</div></div>';
-  }).join("") || "<div class=\"empty\">Scheduler readiness information is unavailable.</div>";
+  }).join("") || '<div class="empty">Scheduler readiness information is unavailable.</div>';
+}
+
+function renderAutopilotMaintenance() {
+  const button = getEl("adminAutopilotMaintenanceBtn");
+  const status = getEl("adminAutopilotMaintenanceStatus");
+  const runtime = autopilotMaintenanceRuntime;
+  const known = typeof runtime?.maintenance_paused === "boolean";
+  const paused = known && runtime.maintenance_paused;
+  if (status) {
+    status.textContent = !known ? "Pause status has not been confirmed by the server." :
+      paused ? "Maintenance pause is active; automatic creation and start are paused." :
+      runtime.runtime_enabled ? "The scheduler is not paused for maintenance." : "Maintenance pause is off; the server scheduler is disabled.";
+  }
+  if (button) {
+    button.disabled = autopilotMaintenanceBusy || !known || runtime?.can_manage_maintenance !== true;
+    button.textContent = autopilotMaintenanceBusy ? "Saving and checking..." :
+      paused ? "End maintenance and resume scheduler" : "Pause automatic scheduler";
+  }
+}
+
+async function saveAutopilotMaintenance() {
+  const previous = autopilotMaintenanceRuntime;
+  if (autopilotMaintenanceBusy || previous?.can_manage_maintenance !== true ||
+      typeof previous?.maintenance_paused !== "boolean") return;
+  const paused = !previous.maintenance_paused;
+  const warning = paused
+    ? "Automatic creation and start will pause. Running games continue. Card purchases and manual games remain available. Continue?"
+    : "Automatic creation and start resume using existing level settings. Ready games will receive a fresh countdown. Continue?";
+  if (!window.confirm(warning)) return;
+
+  autopilotMaintenanceBusy = true;
+  autopilotMaintenanceEpoch += 1;
+  renderAutopilotMaintenance();
+  setHint("adminAutopilotMaintenanceHint", "Saving status on the server...");
+  try {
+    const out = await apiFetch("/mini-api/admin/autopilot/maintenance", {
+      method: "PUT", body: { paused },
+    });
+    if (out?.ok !== true || out?.paused !== paused) throw new Error("The server did not confirm the requested state.");
+    autopilotMaintenanceRuntime = { ...previous, maintenance_paused: paused };
+    systemGameClockRuntimeReady = Boolean(previous.runtime_enabled) && !paused;
+    const message = paused ? "Scheduler pause saved." : "Maintenance pause removed.";
+    setHint("adminAutopilotMaintenanceHint", message, "success");
+    showToast(message, "success");
+  } catch (err) {
+    // A lost response may follow a committed transaction; never assume rollback.
+    autopilotMaintenanceRuntime = null;
+    systemGameClockRuntimeReady = false;
+    const message = "The result was not confirmed; reading the server state again. " +
+      localizeApiError(err?.message || err);
+    setHint("adminAutopilotMaintenanceHint", message, "error");
+    showToast(message, "error");
+  } finally {
+    autopilotMaintenanceBusy = false;
+    autopilotMaintenanceEpoch += 1;
+    renderAutopilotMaintenance();
+    renderSystemGameClocks();
+    await refreshSystemGameClocks().catch(() => {});
+  }
 }
 
 async function refreshSystemGameClocks() {
   if (!state.admin?.enabled) return;
+  const sequence = ++systemClockRefreshSequence;
+  const epoch = autopilotMaintenanceEpoch;
   const [games, runtime, readiness] = await Promise.all([
-    apiFetch("/mini-api/admin/games?status=LOBBY,RUNNING&limit=200"),
+    apiFetch("/mini-api/admin/games?status=LOBBY,RUNNING&limit=200").catch(() => null),
     apiFetch("/mini-api/admin/autopilot/runtime").catch(() => null),
     apiFetch("/mini-api/admin/autopilot/readiness").catch(() => null),
   ]);
+  // Ignore out-of-order polls and snapshots started before a maintenance write.
+  if (sequence !== systemClockRefreshSequence || epoch !== autopilotMaintenanceEpoch || autopilotMaintenanceBusy) return;
+  autopilotMaintenanceRuntime = runtime;
+  renderAutopilotMaintenance();
   renderAutopilotReadiness(readiness);
-  const serverTime = parseApiDate(games?.server_now).getTime();
-  if (Number.isFinite(serverTime)) systemGameClockOffsetMs = serverTime - Date.now();
-  systemGameClockRows = (Array.isArray(games?.items) ? games.items : [])
-    .filter((game) => String(game.execution_source || "").toUpperCase() === "SYSTEM");
-  systemGameClockRuntimeReady = Boolean(runtime?.runtime_enabled);
+  // A game-list failure must not hide an independently confirmed maintenance
+  // state or replace the last known list with a misleading empty view.
+  if (games) {
+    const serverTime = parseApiDate(games.server_now).getTime();
+    if (Number.isFinite(serverTime)) systemGameClockOffsetMs = serverTime - Date.now();
+    systemGameClockRows = (Array.isArray(games.items) ? games.items : [])
+      .filter((game) => String(game.execution_source || "").toUpperCase() === "SYSTEM");
+  }
+  systemGameClockRuntimeReady = Boolean(runtime?.runtime_enabled) && runtime?.maintenance_paused !== true;
   systemGameDrawWorkerReady = Boolean(runtime?.auto_draw_enabled);
   systemGameClockLastSync = Date.now();
   renderSystemGameClocks();
@@ -8559,7 +8725,7 @@ function renderAdminAutopilotConfig(payload) {
   const canEditCommission = Boolean(payload?.can_edit_commission);
   if (!items.length) {
     if (!root.querySelector("[data-autopilot-level]")) {
-      root.innerHTML = "<div class=\"empty\">Autopilot settings have not been created yet.</div>";
+      root.innerHTML = '<div class="empty">Autopilot settings have not been created yet.</div>';
     } else {
       autopilotEditorSyncStatus("Could not load fresh settings; your edits are preserved.");
     }
@@ -8587,7 +8753,7 @@ function renderAdminAutopilotConfig(payload) {
               <span class="autopilot-level-dot" aria-hidden="true"></span>
               <div>
                 <strong>${safeText(autopilotLevelLabel(level))}</strong>
-                <small>${safeText(statusText)} • ${safeText(priceText)}</small>
+                <small data-autopilot-status>${safeText(statusText)} • ${safeText(priceText)}</small>
               </div>
             </div>
             <div class="autopilot-level-quick">
@@ -8598,23 +8764,23 @@ function renderAdminAutopilotConfig(payload) {
 
           <div class="autopilot-level-body">
             <div class="autopilot-mode-note">
-              <strong>Fully managed by the system</strong>
-              <span>Game creation, start, number calling and completion are automatic in this mode.</span>
+              <strong>Fully automated execution</strong>
+              <span>Creation, start, number calling and completion are automated in this mode.</span>
             </div>
 
             <label class="autopilot-enable-row">
               <input id="autopilotEnabled_${safeText(level)}" type="checkbox" ${enabled ? "checked" : ""} />
               <span>
                 <strong>Enable this level</strong>
-                <small>When disabled, the system will not create new games at this level.</small>
+                <small>This switch saves separately. When off, the system will not create new games for this level.</small>
               </span>
             </label>
 
             <div class="admin-grid-two autopilot-primary-fields">
               <div>
-                <label for="autopilotPrice_${safeText(level)}">Price per card (toman)</label>
+                <label for="autopilotPrice_${safeText(level)}">Card price (toman)</label>
                 <input id="autopilotPrice_${safeText(level)}" type="text" inputmode="numeric"
-                  value="${safeText(price)}" placeholder="For example, 5000" />
+                  value="${safeText(price)}" placeholder="e.g. 5000" />
               </div>
 
               <div>
@@ -8630,14 +8796,14 @@ function renderAdminAutopilotConfig(payload) {
                 <label for="autopilotCountdown_${safeText(level)}">Start countdown</label>
                 <input id="autopilotCountdown_${safeText(level)}" type="text" inputmode="numeric"
                   value="${safeText(String(item?.countdown_seconds ?? 30))}" />
-                <small class="field-help">5 to 600 seconds after the minimum player count is reached; changing readiness time does not move an existing countdown.</small>
+                <small class="field-help">5 to 600 seconds after reaching the minimum readiness threshold; changing the duration does not move an armed timer.</small>
               </div>
 
               <div>
-                <label for="autopilotRepeat_${safeText(level)}">Break before creating the next game</label>
+                <label for="autopilotRepeat_${safeText(level)}">Delay before the next game</label>
                 <input id="autopilotRepeat_${safeText(level)}" type="text" inputmode="numeric"
                   value="${safeText(String(repeatInterval))}" />
-                <small class="field-help">From the previous game's end to the next game's creation at this level; at least 60 seconds.</small>
+                <small class="field-help">At least 60 seconds between the previous game's end and creation of the next round in this level.</small>
               </div>
             </div>
 
@@ -8660,17 +8826,17 @@ function renderAdminAutopilotConfig(payload) {
                   </select>
                   <label for="autopilotMinCards_${safeText(level)}">Minimum total cards sold</label>
                   <input id="autopilotMinCards_${safeText(level)}" type="number" min="1" max="10000" value="${safeText(item.min_cards_sold ?? 2)}" />
-                  <label for="autopilotMinPlayers_${safeText(level)}">Minimum distinct players for automatic start</label>
+                  <label for="autopilotMinPlayers_${safeText(level)}">Minimum unique players for automatic start</label>
                   <input id="autopilotMinPlayers_${safeText(level)}" type="text" inputmode="numeric"
                     value="${safeText(String(item.min_unique_players ?? ""))}" />
-                  <small class="field-help">Each buyer counts as one player. Changing the threshold recalculates this level's lobby readiness period.</small>
+                  <small class="field-help">Each buyer counts as one player. Changing the threshold resets the lobby readiness deadline for this level.</small>
                 </div>
 
                 <div>
                   <label for="autopilotCommission_${safeText(level)}">Commission (%)</label>
                   <input id="autopilotCommission_${safeText(level)}" type="text" inputmode="decimal"
                     value="${safeText(String(rate))}" ${commissionDisabled} />
-                  <small class="field-help">${canEditCommission ? "Saved for new games at this level" : "You cannot change this"}</small>
+                  <small class="field-help">${canEditCommission ? "Saved for new games in this level" : "You cannot change this setting"}</small>
                 </div>
 
               </div>
@@ -8683,9 +8849,9 @@ function renderAdminAutopilotConfig(payload) {
                 data-autopilot-save="${safeText(level)}"
                 data-can-edit-commission="${canEditCommission ? "1" : "0"}"
               >
-                Save settings ${safeText(autopilotLevelLabel(level))}
+                Save settings for ${safeText(autopilotLevelLabel(level))}
               </button>
-              <span class="meta">Topic: ${safeText(item?.topic_id == null ? "Not defined" : String(item.topic_id))}</span>
+              <span class="meta">Topic: ${safeText(item?.topic_id == null ? "Not configured" : String(item.topic_id))}</span>
             </div>
             <div id="adminAutopilotHint_${safeText(level)}" class="step-hint"></div>
           </div>
@@ -8711,6 +8877,11 @@ function renderAdminAutopilotConfig(payload) {
       if (save) save.dataset.canEditCommission = canEditCommission ? "1" : "0";
       const commission = current.querySelector('[id^="autopilotCommission_"]');
       if (commission) commission.disabled = !canEditCommission;
+      // The independent enable switch is not part of a retained settings draft.
+      if (current.dataset.saving !== "1") {
+        const serverEnabled = next.querySelector('[id^="autopilotEnabled_"]');
+        if (serverEnabled) applyAdminAutopilotEnabled(current, serverEnabled.checked);
+      }
       continue;
     }
     next.open = current.open;
@@ -8724,13 +8895,20 @@ function renderAdminAutopilotConfig(payload) {
 
     const markDirty = (ev) => {
       const card = ev.target?.closest?.("[data-autopilot-level]");
-      if (!card) return;
+      if (!card || ev.target?.id?.startsWith("autopilotEnabled_")) return;
       card.dataset.dirty = "1";
       card.dataset.editRevision = String(Number(card.dataset.editRevision || 0) + 1);
       root.dataset.autopilotDirty = "1";
     };
     root.addEventListener("input", markDirty);
     root.addEventListener("change", markDirty);
+    root.addEventListener("change", (ev) => {
+      const input = ev.target;
+      if (!input?.id?.startsWith("autopilotEnabled_")) return;
+      saveAdminAutopilotEnabled(input).catch((err) => {
+        showToast(localizeApiError(err?.message || err), "error");
+      });
+    });
 
     root.addEventListener("click", (ev) => {
       const btn = ev.target?.closest?.("[data-autopilot-save]");
@@ -8748,12 +8926,80 @@ function renderAdminAutopilotConfig(payload) {
   }
 }
 
+function applyAdminAutopilotEnabled(card, enabled) {
+  const input = card.querySelector('[id^="autopilotEnabled_"]');
+  if (!input) return;
+  input.defaultChecked = enabled;
+  input.checked = enabled;
+  card.classList.toggle("is-enabled", enabled);
+  const summary = card.querySelector("[data-autopilot-status]");
+  if (summary) {
+    summary.textContent = summary.textContent.replace(
+      /^(Enabled|Disabled)(?= • )/, enabled ? "Enabled" : "Disabled"
+    );
+  }
+}
+
+async function saveAdminAutopilotEnabled(input) {
+  const card = input.closest("[data-autopilot-level]");
+  const key = String(card?.dataset.autopilotLevel || "").toUpperCase();
+  if (!["LOW", "MEDIUM", "HIGH"].includes(key)) throw new Error("Invalid game level.");
+  const previous = input.defaultChecked;
+  if (card.dataset.saving === "1") {
+    input.checked = previous;
+    return;
+  }
+  const enabled = input.checked;
+  if (enabled === previous) return;
+
+  // Preserve previous explicit activation semantics; disabling changes only enabled.
+  const body = enabled
+    ? { enabled: true, scheduler_mode: "AUTO", start_mode: "AUTO", draw_mode: "AUTO" }
+    : { enabled: false };
+  const button = card.querySelector("[data-autopilot-save]");
+  const hintId = "adminAutopilotHint_" + key;
+  card.dataset.saving = "1";
+  input.disabled = true;
+  if (button) button.disabled = true;
+  setHint(hintId, "Saving level state...");
+  let message, type;
+  try {
+    const out = await apiFetch("/mini-api/admin/autopilot/config/" + key, {
+      method: "PUT",
+      body,
+    });
+    if (out?.ok !== true || out?.item?.enabled !== enabled ||
+        String(out?.item?.level || "").toUpperCase() !== key) {
+      throw new Error("The server did not confirm the requested state.");
+    }
+    applyAdminAutopilotEnabled(card, enabled);
+    message = enabled ? "Level enabled." : "Level disabled.";
+    type = "success";
+  } catch (err) {
+    applyAdminAutopilotEnabled(card, previous);
+    message = "Save was not confirmed; reading the server state again. " +
+      localizeApiError(err?.message || err);
+    type = "error";
+  } finally {
+    adminAutopilotConfigEpoch += 1;
+    card.dataset.saving = "0";
+    input.disabled = false;
+    if (button) button.disabled = false;
+  }
+  setHint(hintId, message, type);
+  showToast(message, type);
+  await refreshAdminAutopilotConfig({ afterSave: true });
+}
+
 async function saveAdminAutopilotLevel(level, canEditCommission, button = null) {
   const key = String(level || "").toUpperCase();
   if (!["LOW", "MEDIUM", "HIGH"].includes(key)) {
     throw new Error("Invalid game level.");
   }
 
+  const enabledInput = getEl(`autopilotEnabled_${key}`);
+  const card = enabledInput?.closest("[data-autopilot-level]");
+  if (card?.dataset.saving === "1") return;
   const price = parseIntegerStrict(getVal(`autopilotPrice_${key}`));
   const countdown = parseIntegerStrict(getVal(`autopilotCountdown_${key}`));
   const repeatInterval = parseIntegerStrict(getVal(`autopilotRepeat_${key}`));
@@ -8763,13 +9009,12 @@ async function saveAdminAutopilotLevel(level, canEditCommission, button = null) 
 
   if (price == null || price < 1000) throw new Error("Card price must be at least 1,000 toman.");
   if (countdown == null || countdown < 5) throw new Error("Countdown must be at least 5 seconds.");
-  if (repeatInterval == null || repeatInterval < 60 || repeatInterval > 86400) throw new Error("Rest between games must be between 60 and 86,400 seconds.");
-  if (minPlayers == null || minPlayers < 1 || minPlayers > 2147483647) throw new Error("Minimum players must be a positive whole number within the supported range.");
-  if (announceBefore == null || announceBefore < 10) throw new Error("Notice time must be at least 10 seconds.");
-  if (![2, 3, 4, 5, 8, 10, 15].includes(drawInterval)) throw new Error("Invalid number-calling interval.");
+  if (repeatInterval == null || repeatInterval < 60 || repeatInterval > 86400) throw new Error("Delay between games must be 60–86400 seconds.");
+  if (minPlayers == null || minPlayers < 1 || minPlayers > 2147483647) throw new Error("Minimum players must be a positive integer within the supported range.");
+  if (announceBefore == null || announceBefore < 10) throw new Error("Announcement time must be at least 10 seconds.");
+  if (![2, 3, 4, 5, 8, 10, 15].includes(drawInterval)) throw new Error("Invalid number calling interval.");
 
   const payload = {
-    enabled: Boolean(getEl(`autopilotEnabled_${key}`)?.checked),
     card_price: price,
     countdown_seconds: countdown,
     announce_before_seconds: announceBefore,
@@ -8790,11 +9035,6 @@ async function saveAdminAutopilotLevel(level, canEditCommission, button = null) 
   if (minimumCards !== Number(cardsInput.defaultValue)) payload.min_cards_sold = minimumCards;
   const minInput = getEl(`autopilotMinPlayers_${key}`);
   if (minPlayers !== Number(minInput.defaultValue)) payload.min_unique_players = minPlayers;
-  const enabledInput = getEl(`autopilotEnabled_${key}`);
-  if (enabledInput.checked && !enabledInput.defaultChecked) {
-    Object.assign(payload, {scheduler_mode: "AUTO", start_mode: "AUTO", draw_mode: "AUTO"});
-  }
-
   if (canEditCommission) {
     const rawRate = toEnglishDigits(String(getVal(`autopilotCommission_${key}`) || "")).trim().replace(",", ".");
     const percent = Number(rawRate);
@@ -8805,11 +9045,11 @@ async function saveAdminAutopilotLevel(level, canEditCommission, button = null) 
   }
 
   const hintId = `adminAutopilotHint_${key}`;
-  const card = getEl(`autopilotCountdown_${key}`)?.closest("[data-autopilot-level]");
   const submittedRevision = card?.dataset.editRevision || "0";
   setHint(hintId, "Saving...");
   if (card) card.dataset.saving = "1";
   if (button) button.disabled = true;
+  if (enabledInput) enabledInput.disabled = true;
 
   try {
     await apiFetch(`/mini-api/admin/autopilot/config/${key}`, {
@@ -8823,7 +9063,6 @@ async function saveAdminAutopilotLevel(level, canEditCommission, button = null) 
     if ("min_cards_sold" in payload) cardsInput.defaultValue = String(minimumCards);
     if ("min_unique_players" in payload) minInput.defaultValue = String(minPlayers);
     if ("repeat_interval_seconds" in payload) getEl(`autopilotRepeat_${key}`).defaultValue = String(repeatInterval);
-    enabledInput.defaultChecked = payload.enabled;
     adminAutopilotConfigEpoch += 1;
     const editedWhileSaving = (card?.dataset.editRevision || "0") !== submittedRevision;
     if (card) {
@@ -8835,6 +9074,7 @@ async function saveAdminAutopilotLevel(level, canEditCommission, button = null) 
   } finally {
     if (card) card.dataset.saving = "0";
     if (button) button.disabled = false;
+    if (enabledInput) enabledInput.disabled = false;
   }
 }
 
@@ -10537,6 +10777,9 @@ async function boot() {
   bind("adminGameModeAutoBtn", "click", () => setAdminGameMode("AUTO"));
   restoreAdminGameMode();
 
+  bind("adminAutopilotMaintenanceBtn", "click", () => saveAutopilotMaintenance().catch((err) => {
+    showToast(localizeApiError(err?.message || err), "error");
+  }));
   bind("adminAutopilotRefreshBtn", "click", () =>
     runManualRefresh("adminAutopilotRefreshBtn", () => {
       return refreshAdminAutopilotConfig({ force: true });
