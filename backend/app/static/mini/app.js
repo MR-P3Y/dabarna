@@ -6467,7 +6467,7 @@ async function refreshSystemGameClocks() {
   const sequence = ++systemClockRefreshSequence;
   const epoch = autopilotMaintenanceEpoch;
   const [games, runtime, readiness] = await Promise.all([
-    apiFetch("/mini-api/admin/games?status=LOBBY,RUNNING&limit=200"),
+    apiFetch("/mini-api/admin/games?status=LOBBY,RUNNING&limit=200").catch(() => null),
     apiFetch("/mini-api/admin/autopilot/runtime").catch(() => null),
     apiFetch("/mini-api/admin/autopilot/readiness").catch(() => null),
   ]);
@@ -6476,10 +6476,14 @@ async function refreshSystemGameClocks() {
   autopilotMaintenanceRuntime = runtime;
   renderAutopilotMaintenance();
   renderAutopilotReadiness(readiness);
-  const serverTime = parseApiDate(games?.server_now).getTime();
-  if (Number.isFinite(serverTime)) systemGameClockOffsetMs = serverTime - Date.now();
-  systemGameClockRows = (Array.isArray(games?.items) ? games.items : [])
-    .filter((game) => String(game.execution_source || "").toUpperCase() === "SYSTEM");
+  // A game-list failure must not hide an independently confirmed maintenance
+  // state or replace the last known list with a misleading empty view.
+  if (games) {
+    const serverTime = parseApiDate(games.server_now).getTime();
+    if (Number.isFinite(serverTime)) systemGameClockOffsetMs = serverTime - Date.now();
+    systemGameClockRows = (Array.isArray(games.items) ? games.items : [])
+      .filter((game) => String(game.execution_source || "").toUpperCase() === "SYSTEM");
+  }
   systemGameClockRuntimeReady = Boolean(runtime?.runtime_enabled) && runtime?.maintenance_paused !== true;
   systemGameDrawWorkerReady = Boolean(runtime?.auto_draw_enabled);
   systemGameClockLastSync = Date.now();
