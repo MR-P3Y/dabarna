@@ -2,7 +2,8 @@
 const fs=require("node:fs");
 const path=require("node:path");
 
-async function test(source) {
+async function test(source, language = "fa") {
+  const english = language === "en";
   function assert(condition, message) { if (!condition) throw new Error(message); }
   function block(start, end) {
     const a=source.indexOf(start), b=source.indexOf(end,a+start.length);
@@ -32,7 +33,7 @@ async function test(source) {
     setHint(){},showToast(...args){toasts.push(args);},localizeApiError:String,
     async refreshAdminAutopilotConfig(){refreshes++;}
   });
-  const button={disabled:false}, summary={textContent:"فعال • 5000"};
+  const button={disabled:false}, summary={textContent:english ? "Enabled • 5000" : "فعال • 5000"};
   let rendered=true;
   const input={checked:false,defaultChecked:true,disabled:false,closest(){return card;}};
   const card={
@@ -45,7 +46,7 @@ async function test(source) {
   await toggle.saveAdminAutopilotEnabled(input);
   assert(calls[0].path==="/mini-api/admin/autopilot/config/LOW" && calls[0].method==="PUT","Wrong switch route");
   assert(JSON.stringify(calls[0].body)==='{"enabled":false}',"Disable changed unrelated fields");
-  assert(!input.checked && !input.defaultChecked && !rendered && summary.textContent.startsWith("غیرفعال"),"Confirmed state not rendered");
+  assert(!input.checked && !input.defaultChecked && !rendered && summary.textContent.startsWith(english ? "Disabled" : "غیرفعال"),"Confirmed state not rendered");
   assert(card.dataset.dirty==="1" && !input.disabled && !button.disabled,"Draft or controls lost");
   input.checked=true; await toggle.saveAdminAutopilotEnabled(input);
   assert(calls[1].body.enabled===true && ["scheduler_mode","start_mode","draw_mode"].every(k=>calls[1].body[k]==="AUTO"),"Activation semantics changed");
@@ -139,7 +140,7 @@ async function test(source) {
     block("function systemGameClockView(", "function canCloseSystemLobby("),
     "return systemGameClockView;",
   ].join("\n"))({parseApiDate:value=>new Date(value||NaN),toFaDigits:String});
-  assert(clockLogic(game).label.includes("تعمیرات"),"Paused lobby must display maintenance");
+  assert(clockLogic(game).label.includes(english ? "maintenance" : "تعمیرات"),"Paused lobby must display maintenance");
   assert(clockLogic({...game,status:"RUNNING",draw_mode:"AUTO",draw_interval_seconds:5}).kind==="running","Maintenance stopped the running clock");
 
   let maintenancePaused=false, maintenanceAllowed=true, failRuntime=false, failGames=false,
@@ -216,4 +217,4 @@ async function test(source) {
 }
 
 const source=fs.readFileSync(process.argv[2]||path.resolve(__dirname,"../../backend/app/static/mini/app.js"),"utf8");
-test(source).catch(err=>{console.error(err);process.exitCode=1;});
+test(source, process.argv[3] || "fa").catch(err=>{console.error(err);process.exitCode=1;});
