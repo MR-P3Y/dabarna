@@ -54,11 +54,13 @@ def lookup(name):
 def healthy(x):
     return x["State"]["Running"] and x["State"].get("Health", {}).get("Status", "none") in ("healthy", "none")
 
-def other_snapshot():
+def other_snapshot(require_health=True):
     result = {}
     for name in OTHERS:
         x = inspect(name)
-        require(healthy(x), name + ": unhealthy")
+        require(x["State"]["Running"], name + ": not running")
+        if require_health:
+            require(healthy(x), name + ": unhealthy")
         result[name] = [x["Id"], x["State"]["StartedAt"]]
     return result
 
@@ -110,13 +112,13 @@ COMMIT;
     return out[1:]
 
 def curl_code(url, public=False):
-    args = ["curl", "-sS", "--max-time", "12", "-o", "/dev/null", "-w", "%{http_code}"]
+    args = ["curl", "--noproxy", "*", "-sS", "--max-time", "12", "-o", "/dev/null", "-w", "%{http_code}"]
     if public:
         args += ["--resolve", "davarna.peymoonnet.de:443:127.0.0.1"]
     return run(*args, url, timeout=18).strip()
 
 def curl_body(url, public=False):
-    args = ["curl", "-fsS", "--max-time", "15"]
+    args = ["curl", "--noproxy", "*", "-fsS", "--max-time", "15"]
     if public:
         args += ["--resolve", "davarna.peymoonnet.de:443:127.0.0.1"]
     try:
@@ -305,14 +307,17 @@ def deploy():
         j["quiescent_lobbies"] = query_guard()
         save(j, "BOTH_OLD_STOPPED")
         for t in j["targets"]:
+            require(not inspect(t["old_id"])["State"]["Running"], "original restarted before create")
+        for t in j["targets"]:
             docker("rename", t["old_id"], t["backup"])
             compose_create(t)
             new = inspect(t["name"])
             require(is_candidate(new, t), "created container not owned by release")
             t["new_id"] = new["Id"]
             save(j, "CREATED_" + t["service"])
-            validate_created(new, t, inspect(t["old_id"]))
-        require(other_snapshot() == j["others"], "other service changed before start")
+            saved = json.loads((ROOT / t["project"] / "original.json").read_text())
+            validate_created(new, t, saved)
+        require(other_snapshot(require_health=False) == j["others"], "other service changed before start")
         require(query_guard() == j["quiescent_lobbies"], "lobby snapshot changed while core stopped")
         save(j, "STARTING_CANDIDATES")
         for t in j["targets"]:
