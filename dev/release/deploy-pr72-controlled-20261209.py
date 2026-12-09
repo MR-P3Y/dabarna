@@ -114,7 +114,10 @@ COMMIT;
 def curl_code(url, public=False):
     args = ["curl", "--noproxy", "*", "-sS", "--max-time", "12", "-o", "/dev/null", "-w", "%{http_code}"]
     if public:
-        args += ["--resolve", "davarna.peymoonnet.de:443:127.0.0.1"]
+        # Use the real public DNS/TLS path; the local origin certificate
+        # does not validate against NODE2\'s default trust store.
+        require(url.startswith("https://davarna.peymoonnet.de/"), "unexpected public URL")
+        args += ["-H", "Cache-Control: no-cache"]
     try:
         code = run(*args, url, timeout=18).strip()
     except RuntimeError:
@@ -128,7 +131,10 @@ def curl_body(url, public=False):
     args = ["curl", "--noproxy", "*", "-sS", "--max-time", "15",
             "-w", "\n%{http_code}"]
     if public:
-        args += ["--resolve", "davarna.peymoonnet.de:443:127.0.0.1"]
+        # Use the real public DNS/TLS path; the local origin certificate
+        # does not validate against NODE2\'s default trust store.
+        require(url.startswith("https://davarna.peymoonnet.de/"), "unexpected public URL")
+        args += ["-H", "Cache-Control: no-cache"]
     try:
         response = sp.check_output([*args, url], stderr=sp.PIPE, timeout=20)
     except sp.CalledProcessError as exc:
@@ -159,7 +165,8 @@ def check_routes(new=False):
         require(curl_code(base + path, pub) == expected, "route mismatch: " + base + path)
     for name in ("app.js", "app.en.js", "index.html", "en.html"):
         local = curl_body(player + "/mini/" + name)
-        remote = curl_body(public + "/mini/" + name, True)
+        # Fresh query key prevents stale edge assets from passing verification.
+        remote = curl_body(public + "/mini/" + name + "?pr72_verify=" + str(time.time_ns()), True)
         require(local == remote, "Nginx/player asset differs: " + name)
         if new:
             expected = docker("exec", "davarna-player-ui-pr70", "sha256sum",
