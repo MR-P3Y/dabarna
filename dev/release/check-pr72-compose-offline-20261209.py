@@ -68,12 +68,21 @@ targets = [
 
 before = snapshot()
 all_differences = []
+reviewed = []
+# These specific Docker API fields are optional lists. Only None versus []
+# is equivalent; any non-empty difference must still fail.
+empty_list_fields = {
+    "BlkioDeviceReadBps", "BlkioDeviceReadIOps",
+    "BlkioDeviceWriteBps", "BlkioDeviceWriteIOps",
+    "BlkioWeightDevice", "Devices", "DnsOptions", "DnsSearch",
+    "ExtraHosts", "Ulimits",
+}
 try:
     for name, project, service, image, image_id, checksum in targets:
         print("===== " + name + " =====", flush=True)
         path = root / project
-        file = path / "compose.json"
-        require(hashlib.sha256(file.read_bytes()).hexdigest() == checksum, name + ": Compose checksum changed")
+        original_file = path / "compose.json"
+        require(hashlib.sha256(original_file.read_bytes()).hexdigest() == checksum, name + ": Compose checksum changed")
         saved = json.loads((path / "original.json").read_text())
         old = inspect(name)
         for key in ("Id", "Image", "Config", "HostConfig", "Mounts"):
@@ -82,9 +91,26 @@ try:
         require(unused(project), name + ": destination project already has containers")
         img = image_inspect(image)
         require(img["Id"] == image_id, name + ": candidate image changed")
+        cfg, host = old["Config"], old["HostConfig"]
+        # Retain the original validated draft. The review copy changes only
+        # the explicitly configured hostname, if there is one.
+        raw_draft = json.loads(original_file.read_text())
+        custom_hostname = cfg.get("Hostname") if cfg.get("Hostname") != old["Id"][:12] else None
+        if custom_hostname:
+            raw_draft["services"][service]["hostname"] = custom_hostname.replace("$", "$$")
+            print("CUSTOM_HOSTNAME_PRESERVED=YES")
+        file = path / "compose-reviewed.json"
+        payload = json.dumps(raw_draft, indent=2).encode("utf-8")
+        if file.exists():
+            require(not file.is_symlink() and file.read_bytes() == payload, name + ": existing review draft differs")
+        else:
+            with file.open("xb") as stream:
+                stream.write(payload)
+        file.chmod(0o600)
         resolved = json.loads(compose(project, file, "config", "--format", "json"))
         svc = resolved["services"][service]
-        cfg, host = old["Config"], old["HostConfig"]
+        if custom_hostname:
+            require(svc.get("hostname") == custom_hostname, name + ": resolved hostname differs")
         require(svc["environment"] == env(cfg), name + ": resolved environment differs")
         require(svc["container_name"] == name, name + ": container name differs")
         require(svc["image"] in (image, "docker.io/library/" + image), name + ": resolved image differs")
@@ -99,6 +125,10 @@ try:
         extra = {service, name} - expected_aliases
         if extra:
             print("COMPOSE_AUTOMATIC_ALIAS_ADDITIONS=" + ",".join(sorted(extra)))
+            require(extra == {name} and service == name, name + ": unexpected additional alias")
+            # This is the existing container's own name, not a new unrelated
+            # service alias; the final deployment must check the actual endpoint.
+            print("EXISTING_CONTAINER_NAME_ALIAS_ONLY=YES")
 
         expected_ports = sorted(
             (int(port.split("/")[0]), port.split("/")[1], b["HostIp"], str(b["HostPort"]))
@@ -163,11 +193,30 @@ try:
                 expected_labels.update(noncompose(cfg.get("Labels")))
                 if noncompose(newcfg.get("Labels")) != expected_labels:
                     diffs.append("Config.Labels")
-                if cfg.get("Hostname") != old["Id"][:12]:
-                    diffs.append("Config.Hostname.custom")
+                expected_hostname = custom_hostname or test["Id"][:12]
+                if newcfg.get("Hostname") != expected_hostname:
+                    diffs.append("Config.Hostname")
+                # Docker run -d and Compose create use different client
+                # attachment flags. Detached docker start does not attach.
+                # Accept only the observed class of detached-output change;
+                # logging driver, TTY, stdin and every other field stay strict.
+                detached_output_difference = (
+                    name == "davarna-player-ui-pr70"
+                    and all(cfg.get(k) is False and newcfg.get(k) is True
+                            for k in ("AttachStdout", "AttachStderr"))
+                    and all(cfg.get(k) is False and newcfg.get(k) is False
+                            for k in ("Tty", "OpenStdin", "StdinOnce", "AttachStdin"))
+                    and host.get("LogConfig") == newhost.get("LogConfig")
+                )
                 for k in sorted(set(cfg) | set(newcfg)):
-                    if k not in {"Image", "Hostname", "Env", "Labels"} and cfg.get(k) != newcfg.get(k):
-                        diffs.append("Config." + k)
+                    if k in {"Image", "Hostname", "Env", "Labels"} or cfg.get(k) == newcfg.get(k):
+                        continue
+                    if k in {"AttachStdout", "AttachStderr"} and detached_output_difference:
+                        print("DETACHED_OUTPUT_FLAG_ONLY=" + k + ":false->true")
+                        continue
+                    if k in {"AttachStdout", "AttachStderr", "Tty", "OpenStdin", "StdinOnce", "AttachStdin"}:
+                        print("BOOLEAN_DIFFERENCE=" + k + ":" + str(cfg.get(k)) + "->" + str(newcfg.get(k)))
+                    diffs.append("Config." + k)
                 for k in sorted(set(host) | set(newhost)):
                     if k in {"NetworkMode", "PortBindings", "Binds", "Mounts"}:
                         continue
@@ -175,6 +224,18 @@ try:
                     if k == "OomKillDisable" and not a and not b:
                         continue
                     if a != b:
+                        if k in empty_list_fields and ((a is None and b == []) or (a == [] and b is None)):
+                            print("EMPTY_LIST_REPRESENTATION_ONLY=" + k)
+                            continue
+                        # Report shape only, never raw DNS/host/secret values.
+                        if k in empty_list_fields:
+                            def shape(value):
+                                if value is None:
+                                    return "null"
+                                if isinstance(value, (list, dict)):
+                                    return type(value).__name__ + "(" + str(len(value)) + ")"
+                                return type(value).__name__
+                            print("REVIEW_FIELD_SHAPE=" + k + ":" + shape(a) + "->" + shape(b))
                         diffs.append("HostConfig." + k)
                 if diffs:
                     for k in diffs:
@@ -182,6 +243,10 @@ try:
                     all_differences.extend(name + ":" + k for k in diffs)
                 else:
                     print("OFFLINE_RUNTIME_CONTRACT=PASS")
+                    reviewed.append({"service": name, "project": project,
+                                     "compose_path": str(file),
+                                     "compose_sha256": hashlib.sha256(file.read_bytes()).hexdigest(),
+                                     "image_id": image_id, "original_id": old["Id"]})
                 print("NEVER_STARTED=YES")
             finally:
                 # A failed create may still leave a container. Delete only
@@ -194,6 +259,12 @@ try:
                     run("docker", "rm", "-v", x["Id"])
         print("OFFLINE_CONTAINER_CLEANUP=PASS")
     require(not all_differences, "runtime differences require review")
+    require(len(reviewed) == len(targets), "incomplete review")
+    require(snapshot() == before, "protected containers changed")
+    for item in reviewed:
+        print("REVIEWED_SERVICE=" + item["service"])
+        print("REVIEWED_COMPOSE_PATH=" + item["compose_path"])
+        print("REVIEWED_COMPOSE_SHA256=" + item["compose_sha256"])
     print("PR72_COMPOSE_OFFLINE_CHECK=PASS")
 except Exception as exc:
     print("PR72_COMPOSE_OFFLINE_CHECK=FAILED")
