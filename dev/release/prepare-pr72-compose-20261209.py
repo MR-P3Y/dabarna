@@ -101,7 +101,7 @@ try:
             "MemoryReservation":"mem_reservation", "CpuShares":"cpu_shares",
             "PidsLimit":"pids_limit", "ShmSize":"shm_size",
             "CapAdd":"cap_add", "CapDrop":"cap_drop", "SecurityOpt":"security_opt",
-            "ExtraHosts":"extra_hosts", "Tmpfs":"tmpfs", "Init":"init",
+            "ExtraHosts":"extra_hosts", "Init":"init",
             "CpuPeriod":"cpu_period", "CpuQuota":"cpu_quota", "CpusetCpus":"cpuset",
             "OomKillDisable":"oom_kill_disable", "OomScoreAdj":"oom_score_adj",
             "Dns":"dns", "DnsOptions":"dns_opt", "DnsSearch":"dns_search",
@@ -109,6 +109,18 @@ try:
         }.items():
             if host.get(key):
                 svc[value] = host[key]
+        # Docker inspect exposes Tmpfs as {destination: options}; Compose
+        # expects a string or list of destination[:options] strings.
+        tmpfs = host.get("Tmpfs") or {}
+        if tmpfs:
+            require(isinstance(tmpfs, dict), name + ": unexpected tmpfs type")
+            entries = []
+            for destination, options in tmpfs.items():
+                require(isinstance(destination, str) and destination.startswith("/") and ":" not in destination,
+                        name + ": unsupported tmpfs destination")
+                require(isinstance(options, str), name + ": unexpected tmpfs options")
+                entries.append(destination + (":" + options if options else ""))
+            svc["tmpfs"] = entries
         if host.get("NanoCpus"):
             svc["cpus"] = host["NanoCpus"] / 1e9
         if host.get("Ulimits"):
@@ -161,6 +173,12 @@ try:
         require(actual["environment"] == env, name + ": environment mismatch")
         require(actual["image"] in (image, "docker.io/library/" + image), name + ": image mismatch")
         require(actual["container_name"] == name, name + ": container name mismatch")
+        if tmpfs:
+            resolved_tmpfs = actual.get("tmpfs") or []
+            if isinstance(resolved_tmpfs, str):
+                resolved_tmpfs = [resolved_tmpfs]
+            require(sorted(resolved_tmpfs) == sorted(svc["tmpfs"]), name + ": tmpfs options mismatch")
+            print("TMPFS_MATCH=PASS")
         require(resolved["networks"]["production"]["name"] == "davarna_default", name + ": network mismatch")
         print("SERVICE=" + name)
         print("IMAGE_VERIFIED=PASS")
