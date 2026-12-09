@@ -75,6 +75,8 @@ trap cleanup EXIT
 echo "===== EXTRACT PINNED FILES ====="
 git show "$REF:backend/app/static/mini/app.js" > "$D/app.mjs"
 git show "$REF:backend/app/static/mini/index.html" > "$D/index.html"
+git show "$REF:backend/app/static/mini/app.en.js" > "$D/app.en.mjs"
+git show "$REF:backend/app/static/mini/en.html" > "$D/en.html"
 git show "$REF:dev/release/test-autopilot-control-ui-20261209.cjs" > "$D/test.cjs"
 git show "$REF:backend/app/services/game_autopilot_config_service.py" > "$D/game_autopilot_config_service.py"
 git show "$REF:backend/app/services/game_autopilot_worker.py" > "$D/game_autopilot_worker.py"
@@ -83,8 +85,12 @@ git show "$REF:dev/release/test-autopilot-maintenance-20261209.py" > "$D/test.py
 
 echo "===== UI REGRESSION ====="
 node --check "$D/app.mjs"
-node "$D/test.cjs" "$D/app.mjs"
+node "$D/test.cjs" "$D/app.mjs" fa
+node --check "$D/app.en.mjs"
+node "$D/test.cjs" "$D/app.en.mjs" en
 grep -q 'autopilot-control=20261209-maintenance' "$D/index.html"
+grep -q 'autopilot-control=20261209-maintenance' "$D/en.html"
+echo "BILINGUAL_UI_REGRESSION=PASS"
 python3 -m py_compile "$D/"*.py
 echo "SOURCE_SYNTAX_AND_CACHE=PASS"
 
