@@ -115,22 +115,38 @@ def curl_code(url, public=False):
     args = ["curl", "--noproxy", "*", "-sS", "--max-time", "12", "-o", "/dev/null", "-w", "%{http_code}"]
     if public:
         args += ["--resolve", "davarna.peymoonnet.de:443:127.0.0.1"]
-    return run(*args, url, timeout=18).strip()
+    try:
+        code = run(*args, url, timeout=18).strip()
+    except RuntimeError:
+        raise RuntimeError("HTTP connection check failed: " + url) from None
+    print("HTTP_CHECK=" + url + " STATUS=" + code, flush=True)
+    return code
 
 def curl_body(url, public=False):
-    args = ["curl", "--noproxy", "*", "-fsS", "--max-time", "15"]
+    # Report the safe, fixed URL and status, never the response body or
+    # diagnostic headers. Require HTTP 200 rather than accepting redirects.
+    args = ["curl", "--noproxy", "*", "-sS", "--max-time", "15",
+            "-w", "\n%{http_code}"]
     if public:
         args += ["--resolve", "davarna.peymoonnet.de:443:127.0.0.1"]
     try:
-        return sp.check_output([*args, url], stderr=sp.PIPE, timeout=20)
-    except (sp.CalledProcessError, sp.TimeoutExpired):
-        raise RuntimeError("HTTP body check failed") from None
+        response = sp.check_output([*args, url], stderr=sp.PIPE, timeout=20)
+    except sp.CalledProcessError as exc:
+        raise RuntimeError("HTTP connection failed: " + url + " curl_exit=" + str(exc.returncode)) from None
+    except sp.TimeoutExpired:
+        raise RuntimeError("HTTP timeout: " + url) from None
+    body, sep, code = response.rpartition(b"\n")
+    require(bool(sep) and len(code) == 3 and code.isdigit(), "invalid HTTP status output: " + url)
+    status = code.decode("ascii")
+    print("HTTP_CHECK=" + url + " STATUS=" + status, flush=True)
+    require(status == "200", "HTTP body check failed: " + url + " status=" + status)
+    return body
 
 def check_routes(new=False):
     core = "http://127.0.0.1:18080"
     player = "http://127.0.0.1:18670"
     public = "https://davarna.peymoonnet.de"
-    h = json.loads(curl_body(core + "/health"))
+    h = json.loads(curl_body(core + "/health/db"))
     require(h.get("ok") is True, "core health response failed")
     for base, path, expected, pub in [
         (core, "/mini-api/me/active-games", "404", False),
@@ -360,13 +376,17 @@ def interrupt(signum, frame):
 
 if __name__ == "__main__":
     require(os.geteuid() == 0, "root required")
-    require(len(sys.argv) == 2 and sys.argv[1] in ("deploy", "rollback"), "usage: script deploy|rollback")
+    require(len(sys.argv) == 2 and sys.argv[1] in ("preflight", "deploy", "rollback"), "usage: script preflight|deploy|rollback")
     with open("/root/davarna-release.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         signal.signal(signal.SIGINT, interrupt)
         signal.signal(signal.SIGTERM, interrupt)
         try:
-            if sys.argv[1] == "deploy":
+            if sys.argv[1] == "preflight":
+                preflight()
+                print("PREFLIGHT_ONLY=PASS")
+                print("PRODUCTION_NOT_MODIFIED=YES")
+            elif sys.argv[1] == "deploy":
                 deploy()
             else:
                 j = json.loads(JOURNAL.read_text())
