@@ -133,6 +133,85 @@ async function test(source) {
   clocks.pending.add(107);clocks.renderSystemGameClocks();
   assert(rebuilds===2 && markup.includes('data-system-close="107" disabled'),"Pending cancellation not reflected");
   console.log("SYSTEM_CLOCK_STABLE=PASS");
+  const clockLogic = new Function("deps", [
+    "const {parseApiDate,toFaDigits}=deps;",
+    "let systemGameClockOffsetMs=0,systemGameClockRuntimeReady=false,systemGameDrawWorkerReady=true,autopilotMaintenanceRuntime={maintenance_paused:true};",
+    block("function systemGameClockView(", "function canCloseSystemLobby("),
+    "return systemGameClockView;",
+  ].join("\n"))({parseApiDate:value=>new Date(value||NaN),toFaDigits:String});
+  assert(clockLogic(game).label.includes("تعمیرات"),"Paused lobby must display maintenance");
+  assert(clockLogic({...game,status:"RUNNING",draw_mode:"AUTO",draw_interval_seconds:5}).kind==="running","Maintenance stopped the running clock");
+
+  let maintenancePaused=false, maintenanceAllowed=true, failRuntime=false, failGames=false,
+      failWrite=false, confirmMaintenance=true, delayedRuntime=null, releaseRuntime=null;
+  const maintenanceCalls=[],maintenanceToasts=[];
+  const controls={
+    adminAutopilotMaintenanceBtn:{disabled:true,textContent:""},
+    adminAutopilotMaintenanceStatus:{textContent:""}
+  };
+  const maint=new Function("deps",[
+    "const {apiFetch,getEl,showToast,setHint,localizeApiError,window,parseApiDate,renderSystemGameClocks,renderAutopilotReadiness,setInterval,state}=deps;",
+    "let systemGameClockTicker=null,systemGameClockLastSync=0,systemGameClockRows=[],systemGameClockRuntimeReady=false,systemGameDrawWorkerReady=false,systemGameClockOffsetMs=0;",
+    "let systemClockRefreshSequence=0,autopilotMaintenanceRuntime=null,autopilotMaintenanceBusy=false,autopilotMaintenanceEpoch=0;",
+    block("function renderAutopilotMaintenance(", "function renderAdminGames("),
+    "return {renderAutopilotMaintenance,saveAutopilotMaintenance,refreshSystemGameClocks,runtime:()=>autopilotMaintenanceRuntime,ready:()=>systemGameClockRuntimeReady,rows:()=>systemGameClockRows};"
+  ].join("\n"))({
+    async apiFetch(path,options){
+      if(options?.method==="PUT"){
+        maintenanceCalls.push({path,body:options.body});
+        if(failWrite) throw Error("offline");
+        maintenancePaused=options.body.paused;
+        return {ok:true,paused:maintenancePaused,reset_lobbies:1};
+      }
+      if(path.includes("/runtime")){
+        if(failRuntime)throw Error("runtime unavailable");
+        const snapshot={runtime_enabled:true,auto_draw_enabled:true,maintenance_paused:maintenancePaused,can_manage_maintenance:maintenanceAllowed};
+        if(delayedRuntime){const wait=delayedRuntime;delayedRuntime=null;await wait;}
+        return snapshot;
+      }
+      if(path.includes("/games?")){
+        if(failGames)throw Error("game list unavailable");
+        return {server_now:new Date().toISOString(),items:[game]};
+      }
+      return {levels:[]};
+    },
+    getEl:id=>controls[id],showToast(...args){maintenanceToasts.push(args);},setHint(){},localizeApiError:String,
+    window:{confirm:()=>confirmMaintenance},parseApiDate:v=>new Date(v||NaN),renderSystemGameClocks(){},renderAutopilotReadiness(){},
+    setInterval:()=>1,state:{admin:{enabled:true}}
+  });
+  const control=controls.adminAutopilotMaintenanceBtn;
+  await maint.refreshSystemGameClocks();
+  assert(maint.ready() && !control.disabled && maint.rows().length===1,"Initial runtime state");
+  confirmMaintenance=false;
+  await maint.saveAutopilotMaintenance();
+  assert(maintenanceCalls.length===0,"Unconfirmed maintenance write");
+  confirmMaintenance=true;
+  maintenanceAllowed=false;
+  await maint.refreshSystemGameClocks();
+  assert(control.disabled,"Unauthorized maintenance control");
+  await maint.saveAutopilotMaintenance();
+  assert(maintenanceCalls.length===0,"Unauthorized maintenance request");
+  maintenanceAllowed=true;
+  await maint.refreshSystemGameClocks();
+  delayedRuntime=new Promise(resolve=>{releaseRuntime=resolve;});
+  const oldPoll=maint.refreshSystemGameClocks();
+  await maint.saveAutopilotMaintenance();
+  assert(maintenanceCalls[0].path==="/mini-api/admin/autopilot/maintenance" && JSON.stringify(maintenanceCalls[0].body)==='{"paused":true}',"Incorrect pause request");
+  assert(maint.runtime().maintenance_paused===true && !maint.ready() && !control.disabled,"Pause not confirmed");
+  releaseRuntime();await oldPoll;
+  assert(maint.runtime().maintenance_paused===true && !maint.ready(),"Old poll resurrected scheduler state");
+  failGames=true;
+  await maint.refreshSystemGameClocks();
+  assert(maint.runtime().maintenance_paused===true && maint.rows().length===1,"Game-list failure erased maintenance or games");
+  failGames=false;
+  failWrite=true;failRuntime=true;
+  await maint.saveAutopilotMaintenance();
+  assert(maint.runtime()===null && control.disabled && maintenanceToasts.at(-1)[1]==="error","Ambiguous write should disable until read-back");
+  failWrite=false;failRuntime=false;
+  await maint.refreshSystemGameClocks();
+  await maint.saveAutopilotMaintenance();
+  assert(maint.runtime().maintenance_paused===false && maint.ready() && !control.disabled,"Resume not confirmed");
+  console.log("AUTOPILOT_MAINTENANCE_UI=PASS");
   console.log("AUTOPILOT_UI_REGRESSION=PASS");
 }
 
