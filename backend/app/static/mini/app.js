@@ -6229,9 +6229,14 @@ async function refreshAdminBootstrap() {
 let systemGameClockTicker = null;
 let systemGameClockLastSync = 0;
 let systemGameClockRows = [];
+const systemLobbyClosePending = new Set();
 let systemGameClockRuntimeReady = false;
 let systemGameDrawWorkerReady = false;
 let systemGameClockOffsetMs = 0;
+let systemClockRefreshSequence = 0;
+let autopilotMaintenanceRuntime = null;
+let autopilotMaintenanceBusy = false;
+let autopilotMaintenanceEpoch = 0;
 
 function systemGameClockView(game, now = Date.now() + systemGameClockOffsetMs) {
   const status = String(game.status || "").toUpperCase();
@@ -6243,8 +6248,9 @@ function systemGameClockView(game, now = Date.now() + systemGameClockOffsetMs) {
     return { kind: "running", label: interval ? "در حال اعلام اعداد • هر " + toFaDigits(interval) + " ثانیه" : "بازی در حال اجرا", secs: null };
   }
   if (status !== "LOBBY") return { kind: "ended", label: "پایان یافته", secs: null };
-  if (!Number.isFinite(scheduled)) return { kind: "waiting", label: "در انتظار حداقل بازیکن", secs: null };
+  if (autopilotMaintenanceRuntime?.maintenance_paused === true) return { kind: "waiting", label: "توقف موقت زمان‌بند برای تعمیرات", secs: null };
   if (!systemGameClockRuntimeReady) return { kind: "waiting", label: "زمان‌بند خودکار غیرفعال است", secs: null };
+  if (!Number.isFinite(scheduled)) return { kind: "waiting", label: "در انتظار حداقل بازیکن", secs: null };
   if (!game.countdown_enabled) return { kind: "waiting", label: "در انتظار آمادگی بازی", secs: null };
   const remaining = Math.max(0, Math.ceil((scheduled - now) / 1000));
   return remaining > 0
@@ -6252,33 +6258,124 @@ function systemGameClockView(game, now = Date.now() + systemGameClockOffsetMs) {
     : { kind: "pending", label: "زمان شروع رسیده • در انتظار تأیید سرور", secs: 0 };
 }
 
+function canCloseSystemLobby(game) {
+  return Boolean(game?.can_manage === true &&
+    String(game.execution_source || "").toUpperCase() === "SYSTEM" &&
+    String(game.status || "").toUpperCase() === "LOBBY" &&
+    Number.isSafeInteger(Number(game.id)) && Number(game.id) > 0);
+}
+
+async function closeSystemLobby(gid) {
+  const game = systemGameClockRows.find(row => Number(row.id) === gid);
+  if (!canCloseSystemLobby(game) || systemLobbyClosePending.has(gid)) return;
+  const rawReason = window.prompt("علت لغو بازی خودکار #" + gid + " را وارد کنید:");
+  if (rawReason == null) return;
+  const reason = rawReason.trim();
+  if (reason.length < 3 || reason.length > 200) {
+    showToast("علت لغو باید بین ۳ تا ۲۰۰ کاراکتر باشد.", "error");
+    return;
+  }
+  const estimate = toman(Number(game.sold_amount || 0));
+  if (!window.confirm("لغو بازی خودکار #" + gid + "؟\nمبلغ فروش فعلی: " +
+      estimate + "\nتمام خریدهای ثبت‌شده تا لحظه لغو طبق محاسبه سرور بازپرداخت می‌شوند.\nاگر سطح فعال باشد، بازی بعدی ممکن است خودکار ساخته شود.")) return;
+  systemLobbyClosePending.add(gid);
+  renderSystemGameClocks();
+  try {
+    const out = await apiFetch("/mini-api/admin/games/" + gid + "/close-lobby", {
+      method: "POST",
+      body: { cancel_reason: reason, idempotency_key: idem("mini_system_close_lobby") },
+    });
+    if (out?.ok !== true || String(out?.game?.status || "").toUpperCase() !== "ENDED") {
+      throw new Error("لغو بازی توسط سرور تأیید نشد.");
+    }
+    systemGameClockRows = systemGameClockRows.filter(row => Number(row.id) !== gid);
+    const st = out.refund_notify || {};
+    const reported = st.refund_total;
+    if (typeof reported !== "number" || reported < Number(game.sold_amount || 0)) {
+      showToast("لغو بازی تأیید شد؛ جزئیات بازپرداخت باید در گزارش مالی بررسی شود.", "error");
+    } else if (st.notification_status_unknown === true) {
+      showToast("لغو و بازپرداخت ثبت شد؛ وضعیت ارسال اعلان نامشخص است. گزارش را بررسی کنید.", "error");
+    } else {
+      showToast("بازی لغو شد؛ بازپرداخت گزارش‌شده: " + toman(reported) +
+        " | اعلان ناموفق: " + Number(st.notify_failed || 0), "success");
+    }
+  } catch (err) {
+    showToast(localizeApiError(err?.message || err), "error");
+  } finally {
+    // Reconcile after an ambiguous failure before allowing another operation.
+    await Promise.allSettled([refreshSystemGameClocks(), refreshAdminGames(), refreshWallet(), refreshCards({ silent: true })]);
+    systemLobbyClosePending.delete(gid);
+    renderSystemGameClocks();
+  }
+}
+
 function renderSystemGameClocks() {
   const root = getEl("adminSystemGameClocks");
   if (!root) return;
+  if (!root.dataset.systemCloseBound) {
+    root.dataset.systemCloseBound = "1";
+    root.addEventListener("click", (ev) => {
+      const btn = ev.target?.closest?.("[data-system-close]");
+      if (!btn || btn.disabled) return;
+      closeSystemLobby(Number(btn.dataset.systemClose)).catch(err => showToast(localizeApiError(err?.message || err), "error"));
+    });
+  }
+  // A one-second timer must not destroy the button a manager is pressing.
+  // Rebuild only for server-data/permission changes or a pending close.
+  const signature = JSON.stringify([
+    systemGameClockRows, systemGameClockRuntimeReady, systemGameDrawWorkerReady,
+    [...systemLobbyClosePending].sort((a, b) => a - b),
+  ]);
   if (!systemGameClockRows.length) {
-    root.innerHTML = '<div class="empty">فعلاً بازی سیستمی فعالی وجود ندارد.</div>';
+    if (root.dataset.systemClockSignature !== signature) {
+      root.innerHTML = '<div class="empty">فعلاً بازی سیستمی فعالی وجود ندارد.</div>';
+      root.dataset.systemClockSignature = signature;
+    }
     return;
   }
-  root.innerHTML = systemGameClockRows.map((game) => {
+  const clockView = (game) => {
     const view = systemGameClockView(game);
-    const gid = Number(game.id || 0);
     const total = Math.max(5, Number(game.countdown_seconds || 30));
     const frac = view.secs == null ? 0 : Math.max(0, Math.min(100, view.secs / total * 100));
     const digits = view.secs == null ? "—:—" :
       toFaDigits(String(Math.floor(view.secs / 60)).padStart(2, "0") + ":" + String(view.secs % 60).padStart(2, "0"));
-    return '<div class="system-clock-card system-clock-' + view.kind + '">' +
+    return { view, frac, digits };
+  };
+  if (root.dataset.systemClockSignature === signature) {
+    const cards = root.querySelectorAll("[data-system-clock-id]");
+    if (cards.length === systemGameClockRows.length) {
+      cards.forEach((card, index) => {
+        const { view, frac, digits } = clockView(systemGameClockRows[index]);
+        card.className = "system-clock-card system-clock-" + view.kind;
+        card.querySelector(".system-clock-status").textContent = view.label;
+        card.querySelector(".system-clock-digits").textContent = digits;
+        card.querySelector(".system-clock-fill").style.width = frac.toFixed(1) + "%";
+      });
+      return;
+    }
+  }
+  root.dataset.systemClockSignature = signature;
+  root.innerHTML = systemGameClockRows.map((game) => {
+    const { view, frac, digits } = clockView(game);
+    const gid = Number(game.id || 0);
+    return '<div class="system-clock-card system-clock-' + view.kind + '" data-system-clock-id="' + gid + '">' +
       '<div class="system-clock-card-head"><strong>' + safeText(autopilotLevelLabel(game.game_level)) + ' • بازی ' + safeText(game.display_code || toFaDigits(gid)) +
       '</strong><span class="system-clock-status">' + safeText(view.label) + '</span></div>' +
       '<div class="system-clock-digits" role="timer" aria-label="شمارش معکوس شروع">' + safeText(digits) + '</div>' +
       '<div class="system-clock-track"><div class="system-clock-fill" style="width:' + frac.toFixed(1) + '%"></div></div>' +
       '<div class="system-clock-foot"><span>قیمت کارت: ' + safeText(toman(game.card_price || 0)) + '</span>' +
-      '<span>' + (systemGameClockRuntimeReady ? "زمان‌بندی فعال" : "وضعیت زمان‌بند: غیرفعال یا نامشخص") + '</span></div></div>';
+      '<span>' + (systemGameClockRuntimeReady ? "زمان‌بندی فعال" : "وضعیت زمان‌بند: غیرفعال یا نامشخص") + '</span></div>' +
+      (canCloseSystemLobby(game) ? '<div class="admin-item-actions"><span class="meta">فروش فعلی: ' +
+        safeText(toman(Number(game.sold_amount || 0))) + '</span><button type="button" class="small-btn" data-system-close="' +
+        gid + '"' + (systemLobbyClosePending.has(gid) ? ' disabled' : '') + '>' +
+        (systemLobbyClosePending.has(gid) ? "در حال بررسی..." : "لغو بازی و بازپرداخت") + '</button></div>' : '') + '</div>';
   }).join("");
 }
 
 const autopilotCheckLabels = {
   level_enabled: "فعال‌بودن سطح",
   runtime_enabled: "فعال‌بودن زمان‌بند سیستم",
+  maintenance_clear: "عدم توقف زمان‌بند برای تعمیرات",
   auto_draw_worker: "روشن‌بودن شماره‌خوان",
   group_configured: "گروه تلگرام",
   topic_configured: "تاپیک سطح",
@@ -6301,26 +6398,95 @@ function renderAutopilotReadiness(payload) {
     const blocked = item.blocked_by_manual_game ? " • بازی دستی این سطح را اشغال کرده است" : "";
     return '<div class="system-clock-card">' +
       '<strong>' + safeText(autopilotLevelLabel(item.level)) + '</strong>' +
-      '<div class="meta">' + (item.existing_system_game ? 'بازی سیستمی فعال؛ ساخت بازی بعدی پس از پایان این دور' : item.ready_to_generate ? 'آماده ساخت بازی' : 'نیازمند تنظیم یا منتظر آزادشدن سطح') +
+      '<div class="meta">' + (payload?.maintenance_paused === true ? 'توقف تعمیرات فعال است؛ ساخت و شروع خودکار متوقف شده' : item.existing_system_game ? 'بازی سیستمی فعال؛ ساخت بازی بعدی پس از پایان این دور' : item.ready_to_generate ? 'آماده ساخت بازی' : 'نیازمند تنظیم یا منتظر آزادشدن سطح') +
       active + blocked + '</div>' +
       '<div class="meta">' + (missing.length ? 'موارد باقی‌مانده: ' + safeText(missing.join('، ')) : 'تمام کنترل‌های پایه تأیید شدند') +
       '</div></div>';
   }).join("") || '<div class="empty">اطلاعات آمادگی زمان‌بند موجود نیست.</div>';
 }
 
+function renderAutopilotMaintenance() {
+  const button = getEl("adminAutopilotMaintenanceBtn");
+  const status = getEl("adminAutopilotMaintenanceStatus");
+  const runtime = autopilotMaintenanceRuntime;
+  const known = typeof runtime?.maintenance_paused === "boolean";
+  const paused = known && runtime.maintenance_paused;
+  if (status) {
+    status.textContent = !known ? "وضعیت توقف از سرور تأیید نشده است." :
+      paused ? "توقف موقت فعال است؛ ساخت و شروع خودکار متوقف شده‌اند." :
+      runtime.runtime_enabled ? "زمان‌بند از نظر حالت تعمیرات آزاد است." : "توقف تعمیرات خاموش است؛ زمان‌بند سرور غیرفعال است.";
+  }
+  if (button) {
+    button.disabled = autopilotMaintenanceBusy || !known || runtime?.can_manage_maintenance !== true;
+    button.textContent = autopilotMaintenanceBusy ? "در حال ثبت و بررسی..." :
+      paused ? "پایان تعمیرات و آزادسازی زمان‌بند" : "توقف موقت زمان‌بند خودکار";
+  }
+}
+
+async function saveAutopilotMaintenance() {
+  const previous = autopilotMaintenanceRuntime;
+  if (autopilotMaintenanceBusy || previous?.can_manage_maintenance !== true ||
+      typeof previous?.maintenance_paused !== "boolean") return;
+  const paused = !previous.maintenance_paused;
+  const warning = paused
+    ? "ساخت بازی و شروع خودکار متوقف می‌شوند. بازی‌های در حال اجرا ادامه دارند. خرید کارت و بازی دستی قفل نمی‌شوند. ادامه می‌دهید؟"
+    : "ساخت و شروع خودکار طبق تنظیمات قبلی هر سطح آزاد می‌شود. بازی‌های آماده از شمارش معکوس تازه شروع می‌شوند. ادامه می‌دهید؟";
+  if (!window.confirm(warning)) return;
+
+  autopilotMaintenanceBusy = true;
+  autopilotMaintenanceEpoch += 1;
+  renderAutopilotMaintenance();
+  setHint("adminAutopilotMaintenanceHint", "در حال ثبت وضعیت در سرور...");
+  try {
+    const out = await apiFetch("/mini-api/admin/autopilot/maintenance", {
+      method: "PUT", body: { paused },
+    });
+    if (out?.ok !== true || out?.paused !== paused) throw new Error("سرور وضعیت درخواستی را تأیید نکرد.");
+    autopilotMaintenanceRuntime = { ...previous, maintenance_paused: paused };
+    systemGameClockRuntimeReady = Boolean(previous.runtime_enabled) && !paused;
+    const message = paused ? "توقف موقت زمان‌بند ثبت شد." : "توقف موقت برداشته شد.";
+    setHint("adminAutopilotMaintenanceHint", message, "success");
+    showToast(message, "success");
+  } catch (err) {
+    // A lost response may follow a committed transaction; never assume rollback.
+    autopilotMaintenanceRuntime = null;
+    systemGameClockRuntimeReady = false;
+    const message = "نتیجه عملیات تأیید نشد؛ وضعیت دوباره از سرور خوانده می‌شود. " +
+      localizeApiError(err?.message || err);
+    setHint("adminAutopilotMaintenanceHint", message, "error");
+    showToast(message, "error");
+  } finally {
+    autopilotMaintenanceBusy = false;
+    autopilotMaintenanceEpoch += 1;
+    renderAutopilotMaintenance();
+    renderSystemGameClocks();
+    await refreshSystemGameClocks().catch(() => {});
+  }
+}
+
 async function refreshSystemGameClocks() {
   if (!state.admin?.enabled) return;
+  const sequence = ++systemClockRefreshSequence;
+  const epoch = autopilotMaintenanceEpoch;
   const [games, runtime, readiness] = await Promise.all([
-    apiFetch("/mini-api/admin/games?status=LOBBY,RUNNING&limit=200"),
+    apiFetch("/mini-api/admin/games?status=LOBBY,RUNNING&limit=200").catch(() => null),
     apiFetch("/mini-api/admin/autopilot/runtime").catch(() => null),
     apiFetch("/mini-api/admin/autopilot/readiness").catch(() => null),
   ]);
+  // Ignore out-of-order polls and snapshots started before a maintenance write.
+  if (sequence !== systemClockRefreshSequence || epoch !== autopilotMaintenanceEpoch || autopilotMaintenanceBusy) return;
+  autopilotMaintenanceRuntime = runtime;
+  renderAutopilotMaintenance();
   renderAutopilotReadiness(readiness);
-  const serverTime = parseApiDate(games?.server_now).getTime();
-  if (Number.isFinite(serverTime)) systemGameClockOffsetMs = serverTime - Date.now();
-  systemGameClockRows = (Array.isArray(games?.items) ? games.items : [])
-    .filter((game) => String(game.execution_source || "").toUpperCase() === "SYSTEM");
-  systemGameClockRuntimeReady = Boolean(runtime?.runtime_enabled);
+  // A game-list failure must not hide an independently confirmed maintenance
+  // state or replace the last known list with a misleading empty view.
+  if (games) {
+    const serverTime = parseApiDate(games.server_now).getTime();
+    if (Number.isFinite(serverTime)) systemGameClockOffsetMs = serverTime - Date.now();
+    systemGameClockRows = (Array.isArray(games.items) ? games.items : [])
+      .filter((game) => String(game.execution_source || "").toUpperCase() === "SYSTEM");
+  }
+  systemGameClockRuntimeReady = Boolean(runtime?.runtime_enabled) && runtime?.maintenance_paused !== true;
   systemGameDrawWorkerReady = Boolean(runtime?.auto_draw_enabled);
   systemGameClockLastSync = Date.now();
   renderSystemGameClocks();
@@ -8587,7 +8753,7 @@ function renderAdminAutopilotConfig(payload) {
               <span class="autopilot-level-dot" aria-hidden="true"></span>
               <div>
                 <strong>${safeText(autopilotLevelLabel(level))}</strong>
-                <small>${safeText(statusText)} • ${safeText(priceText)}</small>
+                <small data-autopilot-status>${safeText(statusText)} • ${safeText(priceText)}</small>
               </div>
             </div>
             <div class="autopilot-level-quick">
@@ -8606,7 +8772,7 @@ function renderAdminAutopilotConfig(payload) {
               <input id="autopilotEnabled_${safeText(level)}" type="checkbox" ${enabled ? "checked" : ""} />
               <span>
                 <strong>فعال بودن این سطح</strong>
-                <small>اگر خاموش باشد، سیستم برای این سطح بازی جدید نمی‌سازد.</small>
+                <small>این کلید جداگانه ذخیره می‌شود. در حالت خاموش، سیستم برای این سطح بازی جدید نمی‌سازد.</small>
               </span>
             </label>
 
@@ -8711,6 +8877,11 @@ function renderAdminAutopilotConfig(payload) {
       if (save) save.dataset.canEditCommission = canEditCommission ? "1" : "0";
       const commission = current.querySelector('[id^="autopilotCommission_"]');
       if (commission) commission.disabled = !canEditCommission;
+      // The independent enable switch is not part of a retained settings draft.
+      if (current.dataset.saving !== "1") {
+        const serverEnabled = next.querySelector('[id^="autopilotEnabled_"]');
+        if (serverEnabled) applyAdminAutopilotEnabled(current, serverEnabled.checked);
+      }
       continue;
     }
     next.open = current.open;
@@ -8724,13 +8895,20 @@ function renderAdminAutopilotConfig(payload) {
 
     const markDirty = (ev) => {
       const card = ev.target?.closest?.("[data-autopilot-level]");
-      if (!card) return;
+      if (!card || ev.target?.id?.startsWith("autopilotEnabled_")) return;
       card.dataset.dirty = "1";
       card.dataset.editRevision = String(Number(card.dataset.editRevision || 0) + 1);
       root.dataset.autopilotDirty = "1";
     };
     root.addEventListener("input", markDirty);
     root.addEventListener("change", markDirty);
+    root.addEventListener("change", (ev) => {
+      const input = ev.target;
+      if (!input?.id?.startsWith("autopilotEnabled_")) return;
+      saveAdminAutopilotEnabled(input).catch((err) => {
+        showToast(localizeApiError(err?.message || err), "error");
+      });
+    });
 
     root.addEventListener("click", (ev) => {
       const btn = ev.target?.closest?.("[data-autopilot-save]");
@@ -8748,12 +8926,80 @@ function renderAdminAutopilotConfig(payload) {
   }
 }
 
+function applyAdminAutopilotEnabled(card, enabled) {
+  const input = card.querySelector('[id^="autopilotEnabled_"]');
+  if (!input) return;
+  input.defaultChecked = enabled;
+  input.checked = enabled;
+  card.classList.toggle("is-enabled", enabled);
+  const summary = card.querySelector("[data-autopilot-status]");
+  if (summary) {
+    summary.textContent = summary.textContent.replace(
+      /^(فعال|غیرفعال)(?= • )/, enabled ? "فعال" : "غیرفعال"
+    );
+  }
+}
+
+async function saveAdminAutopilotEnabled(input) {
+  const card = input.closest("[data-autopilot-level]");
+  const key = String(card?.dataset.autopilotLevel || "").toUpperCase();
+  if (!["LOW", "MEDIUM", "HIGH"].includes(key)) throw new Error("سطح بازی نامعتبر است.");
+  const previous = input.defaultChecked;
+  if (card.dataset.saving === "1") {
+    input.checked = previous;
+    return;
+  }
+  const enabled = input.checked;
+  if (enabled === previous) return;
+
+  // Preserve previous explicit activation semantics; disabling changes only enabled.
+  const body = enabled
+    ? { enabled: true, scheduler_mode: "AUTO", start_mode: "AUTO", draw_mode: "AUTO" }
+    : { enabled: false };
+  const button = card.querySelector("[data-autopilot-save]");
+  const hintId = "adminAutopilotHint_" + key;
+  card.dataset.saving = "1";
+  input.disabled = true;
+  if (button) button.disabled = true;
+  setHint(hintId, "در حال ذخیره وضعیت سطح...");
+  let message, type;
+  try {
+    const out = await apiFetch("/mini-api/admin/autopilot/config/" + key, {
+      method: "PUT",
+      body,
+    });
+    if (out?.ok !== true || out?.item?.enabled !== enabled ||
+        String(out?.item?.level || "").toUpperCase() !== key) {
+      throw new Error("سرور وضعیت درخواستی را تأیید نکرد.");
+    }
+    applyAdminAutopilotEnabled(card, enabled);
+    message = enabled ? "سطح فعال شد." : "سطح غیرفعال شد.";
+    type = "success";
+  } catch (err) {
+    applyAdminAutopilotEnabled(card, previous);
+    message = "تأیید ذخیره ناموفق بود؛ وضعیت از سرور بازخوانی می‌شود. " +
+      localizeApiError(err?.message || err);
+    type = "error";
+  } finally {
+    adminAutopilotConfigEpoch += 1;
+    card.dataset.saving = "0";
+    input.disabled = false;
+    if (button) button.disabled = false;
+  }
+  setHint(hintId, message, type);
+  showToast(message, type);
+  await refreshAdminAutopilotConfig({ afterSave: true });
+}
+
 async function saveAdminAutopilotLevel(level, canEditCommission, button = null) {
   const key = String(level || "").toUpperCase();
   if (!["LOW", "MEDIUM", "HIGH"].includes(key)) {
     throw new Error("سطح بازی نامعتبر است.");
   }
 
+  const enabledInput = getEl(`autopilotEnabled_${key}`);
+  const card = enabledInput?.closest("[data-autopilot-level]");
+  if (card?.dataset.saving === "1") return;
   const price = parseIntegerStrict(getVal(`autopilotPrice_${key}`));
   const countdown = parseIntegerStrict(getVal(`autopilotCountdown_${key}`));
   const repeatInterval = parseIntegerStrict(getVal(`autopilotRepeat_${key}`));
@@ -8769,7 +9015,6 @@ async function saveAdminAutopilotLevel(level, canEditCommission, button = null) 
   if (![2, 3, 4, 5, 8, 10, 15].includes(drawInterval)) throw new Error("فاصله اعلام اعداد نامعتبر است.");
 
   const payload = {
-    enabled: Boolean(getEl(`autopilotEnabled_${key}`)?.checked),
     card_price: price,
     countdown_seconds: countdown,
     announce_before_seconds: announceBefore,
@@ -8790,11 +9035,6 @@ async function saveAdminAutopilotLevel(level, canEditCommission, button = null) 
   if (minimumCards !== Number(cardsInput.defaultValue)) payload.min_cards_sold = minimumCards;
   const minInput = getEl(`autopilotMinPlayers_${key}`);
   if (minPlayers !== Number(minInput.defaultValue)) payload.min_unique_players = minPlayers;
-  const enabledInput = getEl(`autopilotEnabled_${key}`);
-  if (enabledInput.checked && !enabledInput.defaultChecked) {
-    Object.assign(payload, {scheduler_mode: "AUTO", start_mode: "AUTO", draw_mode: "AUTO"});
-  }
-
   if (canEditCommission) {
     const rawRate = toEnglishDigits(String(getVal(`autopilotCommission_${key}`) || "")).trim().replace(",", ".");
     const percent = Number(rawRate);
@@ -8805,11 +9045,11 @@ async function saveAdminAutopilotLevel(level, canEditCommission, button = null) 
   }
 
   const hintId = `adminAutopilotHint_${key}`;
-  const card = getEl(`autopilotCountdown_${key}`)?.closest("[data-autopilot-level]");
   const submittedRevision = card?.dataset.editRevision || "0";
   setHint(hintId, "در حال ذخیره...");
   if (card) card.dataset.saving = "1";
   if (button) button.disabled = true;
+  if (enabledInput) enabledInput.disabled = true;
 
   try {
     await apiFetch(`/mini-api/admin/autopilot/config/${key}`, {
@@ -8823,7 +9063,6 @@ async function saveAdminAutopilotLevel(level, canEditCommission, button = null) 
     if ("min_cards_sold" in payload) cardsInput.defaultValue = String(minimumCards);
     if ("min_unique_players" in payload) minInput.defaultValue = String(minPlayers);
     if ("repeat_interval_seconds" in payload) getEl(`autopilotRepeat_${key}`).defaultValue = String(repeatInterval);
-    enabledInput.defaultChecked = payload.enabled;
     adminAutopilotConfigEpoch += 1;
     const editedWhileSaving = (card?.dataset.editRevision || "0") !== submittedRevision;
     if (card) {
@@ -8835,6 +9074,7 @@ async function saveAdminAutopilotLevel(level, canEditCommission, button = null) 
   } finally {
     if (card) card.dataset.saving = "0";
     if (button) button.disabled = false;
+    if (enabledInput) enabledInput.disabled = false;
   }
 }
 
@@ -10537,6 +10777,9 @@ async function boot() {
   bind("adminGameModeAutoBtn", "click", () => setAdminGameMode("AUTO"));
   restoreAdminGameMode();
 
+  bind("adminAutopilotMaintenanceBtn", "click", () => saveAutopilotMaintenance().catch((err) => {
+    showToast(localizeApiError(err?.message || err), "error");
+  }));
   bind("adminAutopilotRefreshBtn", "click", () =>
     runManualRefresh("adminAutopilotRefreshBtn", () => {
       return refreshAdminAutopilotConfig({ force: true });

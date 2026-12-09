@@ -14,12 +14,14 @@ from app.core.config import (
 )
 from app.models.game import Game
 from app.models.game_autopilot import GameAutopilotConfig
+from app.models.settings import AppSetting
 from app.services.game_auto_draw_service import AUTO_DRAW_INTERVALS, FULL_CARD_DRAW_INTERVALS
 
 
 AUTOPILOT_LEVELS = ("LOW", "MEDIUM", "HIGH")
 AUTOPILOT_MODES = {"AUTO", "MANUAL"}
 DEFAULT_COMMISSION_RATE = Decimal("0.1000")
+AUTOPILOT_MAINTENANCE_KEY = "game_autopilot_maintenance"
 
 
 def _normalize_level(level: str | None) -> str | None:
@@ -123,6 +125,60 @@ class GameAutopilotConfigService:
         return row
 
     @staticmethod
+    def _maintenance_value(row: AppSetting | None) -> bool:
+        if row is None:
+            return False  # Existing installations start with maintenance off.
+        value = row.v_json
+        # A corrupt setting must not unexpectedly start or create a round.
+        if not isinstance(value, dict) or type(value.get("paused")) is not bool:
+            return True
+        return value["paused"]
+
+    @staticmethod
+    def maintenance_paused(db: Session, *, lock: bool = False) -> bool:
+        row = db.get(
+            AppSetting, AUTOPILOT_MAINTENANCE_KEY,
+            with_for_update=lock, populate_existing=True,
+        )
+        return GameAutopilotConfigService._maintenance_value(row)
+
+    @staticmethod
+    def set_maintenance(db: Session, *, paused: bool) -> dict[str, Any]:
+        if type(paused) is not bool:
+            raise HTTPException(status_code=400, detail="invalid maintenance state")
+        # Workers hold their lane's configuration lock until their transaction
+        # ends. Acquire all lane locks in fixed order BEFORE the setting lock.
+        # Once this transaction commits, no earlier worker tick can still
+        # create/start a game under the previous state.
+        for level in AUTOPILOT_LEVELS:
+            GameAutopilotConfigService.lock_for_update(db, level)
+        row = db.get(
+            AppSetting, AUTOPILOT_MAINTENANCE_KEY,
+            with_for_update=True, populate_existing=True,
+        )
+        before = GameAutopilotConfigService._maintenance_value(row)
+        value = {"paused": paused}
+        if row is None:
+            if paused:
+                db.add(AppSetting(k=AUTOPILOT_MAINTENANCE_KEY, v_json=value))
+        elif row.v_json != value:
+            row.v_json = value
+        reset_count = 0
+        if before != paused:
+            # Drop expired/armed deadlines on a state transition. Resume must
+            # arm a fresh countdown; never touch RUNNING or manual games.
+            result = db.execute(
+                update(Game).where(
+                    Game.execution_source == "SYSTEM",
+                    Game.status == "LOBBY",
+                    or_(Game.autopilot_ready_at.is_not(None), Game.scheduled_start_at.is_not(None)),
+                ).values(autopilot_ready_at=None, scheduled_start_at=None)
+            )
+            reset_count = max(0, int(result.rowcount or 0))
+        db.flush()
+        return {"before": before, "paused": paused, "reset_lobbies": reset_count}
+
+    @staticmethod
     def list(db: Session) -> list[GameAutopilotConfig]:
         rows = db.execute(
             select(GameAutopilotConfig).order_by(GameAutopilotConfig.level.asc())
@@ -183,7 +239,7 @@ class GameAutopilotConfigService:
         updated_by: int | None,
         allow_commission_change: bool,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        if any(values.get(key) is not None for key in ("min_unique_players", "min_cards_sold", "start_requirement")):
+        if any(values.get(key) is not None for key in ("enabled", "min_unique_players", "min_cards_sold", "start_requirement")):
             threshold = player_threshold(values["min_unique_players"]) if values.get("min_unique_players") is not None else None
             row = db.get(GameAutopilotConfig, _normalize_level(level), with_for_update=True)
             if row is None:
@@ -245,8 +301,8 @@ class GameAutopilotConfigService:
             row.start_requirement = mode
         if cards is not None:
             row.min_cards_sold = cards
-        if any(before[key] != getattr(row, key) for key in ("min_unique_players", "min_cards_sold", "start_requirement")):
-            # A deadline armed under the previous threshold cannot start a round.
+        if before["enabled"] != bool(row.enabled) or any(before[key] != getattr(row, key) for key in ("min_unique_players", "min_cards_sold", "start_requirement")):
+            # Re-enable must not start immediately using a deadline armed before disable.
             lane = Game.game_level == row.level
             topic = GameAutopilotConfigService.topic_id_for_level(row.level)
             if topic is not None:
@@ -254,7 +310,7 @@ class GameAutopilotConfigService:
             db.execute(
                 update(Game).where(
                     lane, Game.execution_source == "SYSTEM", Game.status == "LOBBY",
-                    Game.autopilot_ready_at.is_not(None),
+                    or_(Game.autopilot_ready_at.is_not(None), Game.scheduled_start_at.is_not(None)),
                 ).values(autopilot_ready_at=None, scheduled_start_at=None)
             )
         row.updated_by = int(updated_by) if updated_by is not None else None

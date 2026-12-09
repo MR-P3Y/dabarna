@@ -125,6 +125,8 @@ class GameAutopilotWorker:
         actor_id = cfg.GAME_AUTOPILOT_SYSTEM_USER_ID
         if not levels_by_id or not cfg.GAME_AUTOPILOT_RUNTIME_ENABLED or not group_id or not actor_id:
             return {}
+        if GameAutopilotConfigService.maintenance_paused(db):
+            return {}
         if db.get(User, actor_id) is None:
             return {}
         durations = {}
@@ -247,6 +249,11 @@ class GameAutopilotWorker:
             config = db.get(GameAutopilotConfig, str(level), with_for_update=True)
             if config is None or not bool(int(config.enabled or 0)):
                 return "disabled"
+            # The lane lock is held until commit/rollback. The maintenance
+            # writer locks every lane first, so an acknowledged pause is
+            # a barrier against a concurrent scheduler create/start.
+            if GameAutopilotConfigService.maintenance_paused(db, lock=True):
+                return "maintenance_paused"
 
             topic_id = GameAutopilotConfigService.topic_id_for_level(str(level))
             group_id = cfg.USER_FORUM_CHAT_ID or cfg.DEFAULT_TG_GROUP_ID

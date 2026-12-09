@@ -561,6 +561,13 @@
                   <strong>سیستم چه کار می‌کند؟</strong>
                   <span>ساخت بازی → انتظار برای حداقل بازیکن → شمارش معکوس → شروع → اعلام اعداد → پایان → ساخت بازی بعدی</span>
                 </div>
+                <div class="admin-auto-explainer" aria-label="توقف موقت زمان‌بند">
+                  <strong>توقف موقت برای تعمیرات</strong>
+                  <span id="adminAutopilotMaintenanceStatus" role="status">در حال دریافت وضعیت سرور...</span>
+                  <span>فقط ساخت و شروع خودکار متوقف می‌شوند؛ بازی در حال اجرا، خرید کارت و بازی دستی قفل نمی‌شوند.</span>
+                  <button id="adminAutopilotMaintenanceBtn" type="button" class="small-btn" disabled>توقف موقت زمان‌بند خودکار</button>
+                  <div id="adminAutopilotMaintenanceHint" class="step-hint" aria-live="polite"></div>
+                </div>
                 <section class="system-game-clock-panel" aria-label="زمان‌بندی بازی‌های سیستمی">
                   <div class="system-clock-head">
                     <strong>⏱ زمان‌بندی زنده بازی‌های سیستمی</strong>
@@ -1258,6 +1265,6 @@
     <div id="miniToast" class="mini-toast hidden" role="status" aria-live="polite"></div>
 
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <script src="./app.js?v=remaining-ux-v1&amp;automation=20261113&amp;crypto-history=20261113&amp;editor=20261114&amp;players=1&amp;numbering=1&amp;player=20261125results" type="module"></script>
+    <script src="./app.js?v=remaining-ux-v1&amp;automation=20261113&amp;crypto-history=20261113&amp;editor=20261114&amp;players=1&amp;numbering=1&amp;player=20261125results&amp;autopilot-control=20261209-maintenance" type="module"></script>
   </body>
 </html>
