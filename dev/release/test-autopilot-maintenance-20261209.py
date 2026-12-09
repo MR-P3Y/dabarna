@@ -273,7 +273,7 @@ print("SYSTEM_LOBBY_CLOSE_ROLLBACK_NO_NOTICE=PASS", flush=True)
 
 # Two requests with DIFFERENT keys race on the same game. Deliberately hold
 # the first notification; a new session must already see committed refunds.
-notice_entered, release_notice, second_started = (threading.Event() for _ in range(3))
+notice_entered, release_notice, second_started, second_finished = (threading.Event() for _ in range(4))
 
 def held_notice(*args, **kwargs):
     assert balance() == 16000
@@ -286,8 +286,12 @@ def held_notice(*args, **kwargs):
 def close_request(body, started=None):
     if started is not None:
         started.set()
-    with TestClient(app, raise_server_exceptions=False) as other:
-        return checked(other.post(close_url, json=body))
+    try:
+        with TestClient(app, raise_server_exceptions=False) as other:
+            return checked(other.post(close_url, json=body))
+    finally:
+        if started is not None:
+            second_finished.set()
 
 with patch.object(mini, "_mini_send_topic_message", side_effect=held_notice) as send:
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -296,7 +300,7 @@ with patch.object(mini, "_mini_send_topic_message", side_effect=held_notice) as 
             assert notice_entered.wait(8), "notification did not begin"
             second = pool.submit(close_request, {**payload, "idempotency_key": "pr72-concurrent-close-101"}, second_started)
             assert second_started.wait(3)
-            assert not second.done(), "concurrent close escaped the notification lock"
+            assert not second_finished.wait(0.5), "concurrent close escaped the notification lock"
         finally:
             release_notice.set()
         closed = first.result(timeout=15)
