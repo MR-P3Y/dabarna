@@ -561,6 +561,13 @@
                   <strong>How does the system work?</strong>
                   <span>Create game → Wait for minimum players → Countdown → Start → Call numbers → End → Create next game</span>
                 </div>
+                <div class="admin-auto-explainer" aria-label="Scheduler maintenance pause">
+                  <strong>Maintenance pause</strong>
+                  <span id="adminAutopilotMaintenanceStatus" role="status">Reading server status...</span>
+                  <span>Only automatic creation and start are paused; running games, card purchases and manual games remain available.</span>
+                  <button id="adminAutopilotMaintenanceBtn" type="button" class="small-btn" disabled>Pause automatic scheduler</button>
+                  <div id="adminAutopilotMaintenanceHint" class="step-hint" aria-live="polite"></div>
+                </div>
                 <section class="system-game-clock-panel" aria-label="System game schedule">
                   <div class="system-clock-head">
                     <strong>⏱ Live system game schedule</strong>
@@ -1258,6 +1265,6 @@
     <div id="miniToast" class="mini-toast hidden" role="status" aria-live="polite"></div>
 
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <script src="./app.en.js?v=remaining-ux-v1&amp;automation=20261113&amp;crypto-history=20261113&amp;editor=20261114&amp;players=1&amp;numbering=1&amp;player=20261125results" type="module"></script>
+    <script src="./app.en.js?v=remaining-ux-v1&amp;automation=20261113&amp;crypto-history=20261113&amp;editor=20261114&amp;players=1&amp;numbering=1&amp;player=20261125results&amp;autopilot-control=20261209-maintenance" type="module"></script>
   </body>
 </html>
