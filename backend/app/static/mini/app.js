@@ -6229,6 +6229,7 @@ async function refreshAdminBootstrap() {
 let systemGameClockTicker = null;
 let systemGameClockLastSync = 0;
 let systemGameClockRows = [];
+const systemLobbyClosePending = new Set();
 let systemGameClockRuntimeReady = false;
 let systemGameDrawWorkerReady = false;
 let systemGameClockOffsetMs = 0;
@@ -6252,9 +6253,61 @@ function systemGameClockView(game, now = Date.now() + systemGameClockOffsetMs) {
     : { kind: "pending", label: "زمان شروع رسیده • در انتظار تأیید سرور", secs: 0 };
 }
 
+function canCloseSystemLobby(game) {
+  return Boolean(game?.can_manage === true &&
+    String(game.execution_source || "").toUpperCase() === "SYSTEM" &&
+    String(game.status || "").toUpperCase() === "LOBBY" &&
+    Number.isSafeInteger(Number(game.id)) && Number(game.id) > 0);
+}
+
+async function closeSystemLobby(gid) {
+  const game = systemGameClockRows.find(row => Number(row.id) === gid);
+  if (!canCloseSystemLobby(game) || systemLobbyClosePending.has(gid)) return;
+  const rawReason = window.prompt("علت لغو بازی خودکار #" + gid + " را وارد کنید:");
+  if (rawReason == null) return;
+  const reason = rawReason.trim();
+  if (reason.length < 3 || reason.length > 200) {
+    showToast("علت لغو باید بین ۳ تا ۲۰۰ کاراکتر باشد.", "error");
+    return;
+  }
+  const estimate = toman(Number(game.sold_amount || 0));
+  if (!window.confirm("لغو بازی خودکار #" + gid + "؟\nمبلغ فروش فعلی: " +
+      estimate + "\nتمام خریدهای ثبت‌شده تا لحظه لغو طبق محاسبه سرور بازپرداخت می‌شوند.\nاگر سطح فعال باشد، بازی بعدی ممکن است خودکار ساخته شود.")) return;
+  systemLobbyClosePending.add(gid);
+  renderSystemGameClocks();
+  try {
+    const out = await apiFetch("/mini-api/admin/games/" + gid + "/close-lobby", {
+      method: "POST",
+      body: { cancel_reason: reason, idempotency_key: idem("mini_system_close_lobby") },
+    });
+    if (out?.ok !== true || String(out?.game?.status || "").toUpperCase() !== "ENDED") {
+      throw new Error("لغو بازی توسط سرور تأیید نشد.");
+    }
+    systemGameClockRows = systemGameClockRows.filter(row => Number(row.id) !== gid);
+    const st = out.refund_notify || {};
+    showToast("بازی لغو شد؛ بازپرداخت گزارش‌شده: " + toman(Number(st.refund_total || 0)) +
+      " | اعلان ناموفق: " + Number(st.notify_failed || 0), "success");
+  } catch (err) {
+    showToast(localizeApiError(err?.message || err), "error");
+  } finally {
+    // Reconcile after an ambiguous failure before allowing another operation.
+    await Promise.allSettled([refreshSystemGameClocks(), refreshAdminGames(), refreshWallet(), refreshCards({ silent: true })]);
+    systemLobbyClosePending.delete(gid);
+    renderSystemGameClocks();
+  }
+}
+
 function renderSystemGameClocks() {
   const root = getEl("adminSystemGameClocks");
   if (!root) return;
+  if (!root.dataset.systemCloseBound) {
+    root.dataset.systemCloseBound = "1";
+    root.addEventListener("click", (ev) => {
+      const btn = ev.target?.closest?.("[data-system-close]");
+      if (!btn || btn.disabled) return;
+      closeSystemLobby(Number(btn.dataset.systemClose)).catch(err => showToast(localizeApiError(err?.message || err), "error"));
+    });
+  }
   if (!systemGameClockRows.length) {
     root.innerHTML = '<div class="empty">فعلاً بازی سیستمی فعالی وجود ندارد.</div>';
     return;
@@ -6272,7 +6325,11 @@ function renderSystemGameClocks() {
       '<div class="system-clock-digits" role="timer" aria-label="شمارش معکوس شروع">' + safeText(digits) + '</div>' +
       '<div class="system-clock-track"><div class="system-clock-fill" style="width:' + frac.toFixed(1) + '%"></div></div>' +
       '<div class="system-clock-foot"><span>قیمت کارت: ' + safeText(toman(game.card_price || 0)) + '</span>' +
-      '<span>' + (systemGameClockRuntimeReady ? "زمان‌بندی فعال" : "وضعیت زمان‌بند: غیرفعال یا نامشخص") + '</span></div></div>';
+      '<span>' + (systemGameClockRuntimeReady ? "زمان‌بندی فعال" : "وضعیت زمان‌بند: غیرفعال یا نامشخص") + '</span></div>' +
+      (canCloseSystemLobby(game) ? '<div class="admin-item-actions"><span class="meta">فروش فعلی: ' +
+        safeText(toman(Number(game.sold_amount || 0))) + '</span><button type="button" class="small-btn" data-system-close="' +
+        gid + '"' + (systemLobbyClosePending.has(gid) ? ' disabled' : '') + '>' +
+        (systemLobbyClosePending.has(gid) ? "در حال بررسی..." : "لغو بازی و بازپرداخت") + '</button></div>' : '') + '</div>';
   }).join("");
 }
 
@@ -8587,7 +8644,7 @@ function renderAdminAutopilotConfig(payload) {
               <span class="autopilot-level-dot" aria-hidden="true"></span>
               <div>
                 <strong>${safeText(autopilotLevelLabel(level))}</strong>
-                <small>${safeText(statusText)} • ${safeText(priceText)}</small>
+                <small data-autopilot-status>${safeText(statusText)} • ${safeText(priceText)}</small>
               </div>
             </div>
             <div class="autopilot-level-quick">
@@ -8606,7 +8663,7 @@ function renderAdminAutopilotConfig(payload) {
               <input id="autopilotEnabled_${safeText(level)}" type="checkbox" ${enabled ? "checked" : ""} />
               <span>
                 <strong>فعال بودن این سطح</strong>
-                <small>اگر خاموش باشد، سیستم برای این سطح بازی جدید نمی‌سازد.</small>
+                <small>این کلید جداگانه ذخیره می‌شود. در حالت خاموش، سیستم برای این سطح بازی جدید نمی‌سازد.</small>
               </span>
             </label>
 
@@ -8711,6 +8768,11 @@ function renderAdminAutopilotConfig(payload) {
       if (save) save.dataset.canEditCommission = canEditCommission ? "1" : "0";
       const commission = current.querySelector('[id^="autopilotCommission_"]');
       if (commission) commission.disabled = !canEditCommission;
+      // The independent enable switch is not part of a retained settings draft.
+      if (current.dataset.saving !== "1") {
+        const serverEnabled = next.querySelector('[id^="autopilotEnabled_"]');
+        if (serverEnabled) applyAdminAutopilotEnabled(current, serverEnabled.checked);
+      }
       continue;
     }
     next.open = current.open;
@@ -8724,13 +8786,20 @@ function renderAdminAutopilotConfig(payload) {
 
     const markDirty = (ev) => {
       const card = ev.target?.closest?.("[data-autopilot-level]");
-      if (!card) return;
+      if (!card || ev.target?.id?.startsWith("autopilotEnabled_")) return;
       card.dataset.dirty = "1";
       card.dataset.editRevision = String(Number(card.dataset.editRevision || 0) + 1);
       root.dataset.autopilotDirty = "1";
     };
     root.addEventListener("input", markDirty);
     root.addEventListener("change", markDirty);
+    root.addEventListener("change", (ev) => {
+      const input = ev.target;
+      if (!input?.id?.startsWith("autopilotEnabled_")) return;
+      saveAdminAutopilotEnabled(input).catch((err) => {
+        showToast(localizeApiError(err?.message || err), "error");
+      });
+    });
 
     root.addEventListener("click", (ev) => {
       const btn = ev.target?.closest?.("[data-autopilot-save]");
@@ -8748,12 +8817,80 @@ function renderAdminAutopilotConfig(payload) {
   }
 }
 
+function applyAdminAutopilotEnabled(card, enabled) {
+  const input = card.querySelector('[id^="autopilotEnabled_"]');
+  if (!input) return;
+  input.defaultChecked = enabled;
+  input.checked = enabled;
+  card.classList.toggle("is-enabled", enabled);
+  const summary = card.querySelector("[data-autopilot-status]");
+  if (summary) {
+    summary.textContent = summary.textContent.replace(
+      /^(فعال|غیرفعال)(?= • )/, enabled ? "فعال" : "غیرفعال"
+    );
+  }
+}
+
+async function saveAdminAutopilotEnabled(input) {
+  const card = input.closest("[data-autopilot-level]");
+  const key = String(card?.dataset.autopilotLevel || "").toUpperCase();
+  if (!["LOW", "MEDIUM", "HIGH"].includes(key)) throw new Error("سطح بازی نامعتبر است.");
+  const previous = input.defaultChecked;
+  if (card.dataset.saving === "1") {
+    input.checked = previous;
+    return;
+  }
+  const enabled = input.checked;
+  if (enabled === previous) return;
+
+  // Preserve previous explicit activation semantics; disabling changes only enabled.
+  const body = enabled
+    ? { enabled: true, scheduler_mode: "AUTO", start_mode: "AUTO", draw_mode: "AUTO" }
+    : { enabled: false };
+  const button = card.querySelector("[data-autopilot-save]");
+  const hintId = "adminAutopilotHint_" + key;
+  card.dataset.saving = "1";
+  input.disabled = true;
+  if (button) button.disabled = true;
+  setHint(hintId, "در حال ذخیره وضعیت سطح...");
+  let message, type;
+  try {
+    const out = await apiFetch("/mini-api/admin/autopilot/config/" + key, {
+      method: "PUT",
+      body,
+    });
+    if (out?.ok !== true || out?.item?.enabled !== enabled ||
+        String(out?.item?.level || "").toUpperCase() !== key) {
+      throw new Error("سرور وضعیت درخواستی را تأیید نکرد.");
+    }
+    applyAdminAutopilotEnabled(card, enabled);
+    message = enabled ? "سطح فعال شد." : "سطح غیرفعال شد.";
+    type = "success";
+  } catch (err) {
+    applyAdminAutopilotEnabled(card, previous);
+    message = "تأیید ذخیره ناموفق بود؛ وضعیت از سرور بازخوانی می‌شود. " +
+      localizeApiError(err?.message || err);
+    type = "error";
+  } finally {
+    adminAutopilotConfigEpoch += 1;
+    card.dataset.saving = "0";
+    input.disabled = false;
+    if (button) button.disabled = false;
+  }
+  setHint(hintId, message, type);
+  showToast(message, type);
+  await refreshAdminAutopilotConfig({ afterSave: true });
+}
+
 async function saveAdminAutopilotLevel(level, canEditCommission, button = null) {
   const key = String(level || "").toUpperCase();
   if (!["LOW", "MEDIUM", "HIGH"].includes(key)) {
     throw new Error("سطح بازی نامعتبر است.");
   }
 
+  const enabledInput = getEl(`autopilotEnabled_${key}`);
+  const card = enabledInput?.closest("[data-autopilot-level]");
+  if (card?.dataset.saving === "1") return;
   const price = parseIntegerStrict(getVal(`autopilotPrice_${key}`));
   const countdown = parseIntegerStrict(getVal(`autopilotCountdown_${key}`));
   const repeatInterval = parseIntegerStrict(getVal(`autopilotRepeat_${key}`));
@@ -8769,7 +8906,6 @@ async function saveAdminAutopilotLevel(level, canEditCommission, button = null) 
   if (![2, 3, 4, 5, 8, 10, 15].includes(drawInterval)) throw new Error("فاصله اعلام اعداد نامعتبر است.");
 
   const payload = {
-    enabled: Boolean(getEl(`autopilotEnabled_${key}`)?.checked),
     card_price: price,
     countdown_seconds: countdown,
     announce_before_seconds: announceBefore,
@@ -8790,11 +8926,6 @@ async function saveAdminAutopilotLevel(level, canEditCommission, button = null) 
   if (minimumCards !== Number(cardsInput.defaultValue)) payload.min_cards_sold = minimumCards;
   const minInput = getEl(`autopilotMinPlayers_${key}`);
   if (minPlayers !== Number(minInput.defaultValue)) payload.min_unique_players = minPlayers;
-  const enabledInput = getEl(`autopilotEnabled_${key}`);
-  if (enabledInput.checked && !enabledInput.defaultChecked) {
-    Object.assign(payload, {scheduler_mode: "AUTO", start_mode: "AUTO", draw_mode: "AUTO"});
-  }
-
   if (canEditCommission) {
     const rawRate = toEnglishDigits(String(getVal(`autopilotCommission_${key}`) || "")).trim().replace(",", ".");
     const percent = Number(rawRate);
@@ -8805,11 +8936,11 @@ async function saveAdminAutopilotLevel(level, canEditCommission, button = null) 
   }
 
   const hintId = `adminAutopilotHint_${key}`;
-  const card = getEl(`autopilotCountdown_${key}`)?.closest("[data-autopilot-level]");
   const submittedRevision = card?.dataset.editRevision || "0";
   setHint(hintId, "در حال ذخیره...");
   if (card) card.dataset.saving = "1";
   if (button) button.disabled = true;
+  if (enabledInput) enabledInput.disabled = true;
 
   try {
     await apiFetch(`/mini-api/admin/autopilot/config/${key}`, {
@@ -8823,7 +8954,6 @@ async function saveAdminAutopilotLevel(level, canEditCommission, button = null) 
     if ("min_cards_sold" in payload) cardsInput.defaultValue = String(minimumCards);
     if ("min_unique_players" in payload) minInput.defaultValue = String(minPlayers);
     if ("repeat_interval_seconds" in payload) getEl(`autopilotRepeat_${key}`).defaultValue = String(repeatInterval);
-    enabledInput.defaultChecked = payload.enabled;
     adminAutopilotConfigEpoch += 1;
     const editedWhileSaving = (card?.dataset.editRevision || "0") !== submittedRevision;
     if (card) {
@@ -8835,6 +8965,7 @@ async function saveAdminAutopilotLevel(level, canEditCommission, button = null) 
   } finally {
     if (card) card.dataset.saving = "0";
     if (button) button.disabled = false;
+    if (enabledInput) enabledInput.disabled = false;
   }
 }
 
