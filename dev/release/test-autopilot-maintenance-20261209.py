@@ -262,12 +262,52 @@ actor.update(roles=["GAME_OPERATOR"], id=4)
 checked(client.post(close_url, json=payload), 403)
 actor.update(roles=["SUPER_ADMIN"], id=2)
 checked(client.post("/mini-api/admin/games/102/close-lobby", json=payload), 400)
-with patch.object(mini, "_mini_send_topic_message", return_value=True) as send:
-    closed = checked(client.post(close_url, json=payload))
+# Failed audit must leave both the wallet and the game unchanged, and send
+# no premature refund notification.
+with patch.object(AdminAuditService, "record", side_effect=RuntimeError("test close rollback")), \
+     patch.object(mini, "_mini_send_topic_message", return_value=True) as send:
+    checked(client.post(close_url, json=payload), 500)
+    send.assert_not_called()
+assert balance() == 1000 and game_snapshot(101)[:4] == ("LOBBY", 15000, 1500, 13500)
+print("SYSTEM_LOBBY_CLOSE_ROLLBACK_NO_NOTICE=PASS", flush=True)
+
+# Two requests with DIFFERENT keys race on the same game. Deliberately hold
+# the first notification; a new session must already see committed refunds.
+notice_entered, release_notice, second_started = (threading.Event() for _ in range(3))
+
+def held_notice(*args, **kwargs):
+    assert balance() == 16000
+    assert game_snapshot(101)[:4] == ("ENDED", 0, 0, 0)
+    notice_entered.set()
+    if not release_notice.wait(12):
+        raise AssertionError("test notification timed out")
+    return True
+
+def close_request(body, started=None):
+    if started is not None:
+        started.set()
+    with TestClient(app, raise_server_exceptions=False) as other:
+        return checked(other.post(close_url, json=body))
+
+with patch.object(mini, "_mini_send_topic_message", side_effect=held_notice) as send:
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(close_request, payload)
+        try:
+            assert notice_entered.wait(8), "notification did not begin"
+            second = pool.submit(close_request, {**payload, "idempotency_key": "pr72-concurrent-close-101"}, second_started)
+            assert second_started.wait(3)
+            assert not second.done(), "concurrent close escaped the notification lock"
+        finally:
+            release_notice.set()
+        closed = first.result(timeout=15)
+        concurrent = second.result(timeout=15)
     replay = checked(client.post(close_url, json=payload))
-    assert closed["game"]["status"] == replay["game"]["status"] == "ENDED"
-    assert closed["refund_notify"]["refund_total"] == replay["refund_notify"]["refund_total"] == 15000
+    for result in (closed, concurrent, replay):
+        assert result["game"]["status"] == "ENDED"
+        assert result["refund_notify"]["refund_total"] == 15000
+        assert result["refund_notify"]["notification_status_unknown"] is False
     assert send.call_count == 1, "duplicate buyer notification"
+print("SYSTEM_LOBBY_CONCURRENT_CLOSE_AND_COMMIT_FIRST=PASS", flush=True)
 assert balance() == 16000
 assert game_snapshot(101)[:4] == ("ENDED", 0, 0, 0)
 with SessionLocal() as db:
@@ -281,8 +321,49 @@ with SessionLocal() as db:
     assert len(refunds) == 2
     assert db.execute(select(func.count(GameCard.id)).where(GameCard.game_id == 101)).scalar_one() == 3
     assert db.execute(select(func.count(GameEvent.id)).where(GameEvent.game_id == 101, GameEvent.kind == "GAME_LOBBY_CLOSED")).scalar_one() == 1
+    assert db.execute(select(func.count(AdminAuditLog.id)).where(
+        AdminAuditLog.action == "game.lobby.close", AdminAuditLog.target_id == 101
+    )).scalar_one() == 1
 assert Worker._run_level("LOW") == "maintenance_paused"
 print("SYSTEM_LOBBY_REFUND_LEDGER_AND_REPLAY=PASS", flush=True)
+
+# A normally finished game must not masquerade as a cancelled lobby.
+checked(client.post("/mini-api/admin/games/104/close-lobby", json=payload), 409)
+# Seed a second test lobby and buy one card with a real test-wallet debit.
+with SessionLocal() as db:
+    db.add(Game(id=105, tg_group_id=-100123, tg_topic_id=8, admin_user_id=1,
+        status="LOBBY", game_level="HIGH", execution_source="SYSTEM",
+        card_price=5000, sold_amount=5000, commission_amount=500, prize_pool=4500))
+    db.flush()
+    tx = WalletService.debit(db, user_id=3, amount=5000, reason="BUY_CARDS",
+        idempotency_key="pr72-test-buy-203", ref_type="GAME", ref_id=105)
+    db.add(GamePurchase(id=203, game_id=105, user_id=3, qty=1,
+        unit_price=5000, total_price=5000, wallet_tx_id=tx.id))
+    db.commit()
+assert balance() == 11000
+# A notification exception after financial commit must not reverse the refund
+# or make the API falsely claim delivery. The subsequent replay may deliver.
+close2 = "/mini-api/admin/games/105/close-lobby"
+payload2 = {"cancel_reason": "PR72 notification failure", "idempotency_key": "pr72-close-test-105"}
+with patch.object(mini, "_mini_notify_lobby_cancel_refunds", side_effect=RuntimeError("test notification failure")):
+    result = checked(client.post(close2, json=payload2))
+assert result["game"]["status"] == "ENDED"
+assert result["refund_notify"]["notification_status_unknown"] is True
+assert result["refund_notify"]["refund_total"] == 5000
+assert balance() == 16000
+with patch.object(mini, "_mini_send_topic_message", return_value=False) as send:
+    result = checked(client.post(close2, json=payload2))
+    assert result["refund_notify"]["notify_failed"] == 1
+    assert result["refund_notify"]["notification_status_unknown"] is False
+    assert result["refund_notify"]["refund_total"] == 5000
+    assert send.call_count == 3
+assert balance() == 16000
+with SessionLocal() as db:
+    assert db.execute(select(func.count(WalletTx.id)).where(
+        WalletTx.direction == "CREDIT", WalletTx.ref_type == "GAME", WalletTx.ref_id == 105
+    )).scalar_one() == 1
+print("SYSTEM_LOBBY_NOTIFICATION_FAILURE_SAFE=PASS", flush=True)
+
 
 # Resuming preserves each saved configuration and permits the creation branch.
 # Creation itself is mocked here: only the worker's gate/control flow is tested.
