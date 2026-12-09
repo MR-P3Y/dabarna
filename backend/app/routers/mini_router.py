@@ -1397,7 +1397,7 @@ def _mini_notify_lobby_cancel_refunds(
     refunds_raw = payload.get("refunds")
     refunds = refunds_raw if isinstance(refunds_raw, list) else []
 
-    reason_text = str(cancel_reason or "").strip() or str(payload.get("cancel_reason") or "").strip()
+    reason_text = str(payload.get("cancel_reason") or "").strip() or str(cancel_reason or "").strip()
     reason_html = html_escape(reason_text) if reason_text else "بدون توضیح"
 
     notified_ok = 0
@@ -4688,8 +4688,22 @@ def mini_admin_close_lobby(
     ident: MiniAdminIdentity = Depends(get_mini_admin_identity),
     db: Session = Depends(get_db),
 ):
-    _mini_require_game_manage_access(db, int(game_id), ident)
+    _mini_require_game_role(ident)
+    # Lock and refresh before checking status: a concurrent close must see the
+    # committed ENDED state even if the request has an older read snapshot.
+    locked = db.execute(
+        select(Game).where(Game.id == int(game_id))
+        .with_for_update().execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if locked is None:
+        raise HTTPException(status_code=404, detail="game not found")
+    if not ident.is_super_admin and int(locked.admin_user_id) != int(ident.user_id):
+        raise HTTPException(status_code=403, detail="فقط ادمین همین بازی می‌تواند این بازی را مدیریت کند.")
+
     cancel_reason = str(payload.cancel_reason or "").strip()
+    if len(cancel_reason) < 3:
+        raise HTTPException(status_code=400, detail="cancel_reason is required")
+    was_lobby = str(locked.status) == "LOBBY"
     game = GameService.close_lobby_game(
         db=db,
         game_id=int(game_id),
@@ -4698,23 +4712,64 @@ def mini_admin_close_lobby(
         cancel_reason=cancel_reason,
         can_manage_any=bool(ident.is_super_admin),
     )
+    # Use a current read for the cancellation event in both the first call
+    # and concurrent replays. A normally finished game is not a cancellation.
+    event = db.execute(
+        select(GameEvent).where(
+            GameEvent.game_id == int(game_id),
+            GameEvent.kind == "GAME_LOBBY_CLOSED",
+        ).order_by(GameEvent.id.desc()).limit(1).with_for_update()
+    ).scalar_one_or_none()
+    if event is None or not isinstance(event.payload_json, dict):
+        if was_lobby:
+            raise HTTPException(status_code=500, detail="lobby close event not recorded")
+        raise HTTPException(status_code=409, detail="game was not cancelled in lobby")
+
+    refund_payload = dict(event.payload_json)
+    if was_lobby:
+        AdminAuditService.record(
+            db,
+            admin=_mini_to_admin_identity(ident),
+            action="game.lobby.close",
+            target_type="game",
+            target_id=int(game_id),
+            details={
+                "cancel_reason": refund_payload.get("cancel_reason"),
+                "refund_total": int(refund_payload.get("refund_total", 0) or 0),
+                "refund_users_count": int(refund_payload.get("refund_users_count", 0) or 0),
+            },
+        )
+
+    # Commit money, game state and audit before telling any player that a refund
+    # happened. Notification is best-effort, in a separate transaction.
+    db.commit()
+
     notify_stats = {
         "notified_ok": 0,
         "notify_failed": 0,
         "no_tg_count": 0,
-        "refund_total": 0,
-        "refund_users_count": 0,
+        "refund_total": int(refund_payload.get("refund_total", 0) or 0),
+        "refund_users_count": int(refund_payload.get("refund_users_count", 0) or 0),
+        "notification_status_unknown": True,
     }
     try:
-        notify_stats = _mini_notify_lobby_cancel_refunds(
+        # Serialize normal simultaneous notification attempts using the
+        # game row; the existing persistent marker handles committed replays.
+        db.execute(
+            select(Game).where(Game.id == int(game_id))
+            .with_for_update().execution_options(populate_existing=True)
+        ).scalar_one()
+        stats = _mini_notify_lobby_cancel_refunds(
             db,
             game_id=int(game_id),
-            cancel_reason=cancel_reason,
+            cancel_reason=str(refund_payload.get("cancel_reason") or ""),
         )
+        db.commit()
+        notify_stats = {**stats, "notification_status_unknown": False}
     except Exception:
-        log.exception("failed to notify users for lobby-close refunds game_id=%s", int(game_id))
+        db.rollback()
+        log.exception("failed to notify users for committed lobby-close refunds game_id=%s", int(game_id))
 
-    db.commit()
     db.refresh(game)
     return {"ok": True, "game": _to_game_out(game), "refund_notify": notify_stats}
 
