@@ -6233,6 +6233,10 @@ const systemLobbyClosePending = new Set();
 let systemGameClockRuntimeReady = false;
 let systemGameDrawWorkerReady = false;
 let systemGameClockOffsetMs = 0;
+let systemClockRefreshSequence = 0;
+let autopilotMaintenanceRuntime = null;
+let autopilotMaintenanceBusy = false;
+let autopilotMaintenanceEpoch = 0;
 
 function systemGameClockView(game, now = Date.now() + systemGameClockOffsetMs) {
   const status = String(game.status || "").toUpperCase();
@@ -6244,8 +6248,9 @@ function systemGameClockView(game, now = Date.now() + systemGameClockOffsetMs) {
     return { kind: "running", label: interval ? "در حال اعلام اعداد • هر " + toFaDigits(interval) + " ثانیه" : "بازی در حال اجرا", secs: null };
   }
   if (status !== "LOBBY") return { kind: "ended", label: "پایان یافته", secs: null };
-  if (!Number.isFinite(scheduled)) return { kind: "waiting", label: "در انتظار حداقل بازیکن", secs: null };
+  if (autopilotMaintenanceRuntime?.maintenance_paused === true) return { kind: "waiting", label: "توقف موقت زمان‌بند برای تعمیرات", secs: null };
   if (!systemGameClockRuntimeReady) return { kind: "waiting", label: "زمان‌بند خودکار غیرفعال است", secs: null };
+  if (!Number.isFinite(scheduled)) return { kind: "waiting", label: "در انتظار حداقل بازیکن", secs: null };
   if (!game.countdown_enabled) return { kind: "waiting", label: "در انتظار آمادگی بازی", secs: null };
   const remaining = Math.max(0, Math.ceil((scheduled - now) / 1000));
   return remaining > 0
@@ -6368,6 +6373,7 @@ function renderSystemGameClocks() {
 const autopilotCheckLabels = {
   level_enabled: "فعال‌بودن سطح",
   runtime_enabled: "فعال‌بودن زمان‌بند سیستم",
+  maintenance_clear: "عدم توقف زمان‌بند برای تعمیرات",
   auto_draw_worker: "روشن‌بودن شماره‌خوان",
   group_configured: "گروه تلگرام",
   topic_configured: "تاپیک سطح",
@@ -6390,26 +6396,91 @@ function renderAutopilotReadiness(payload) {
     const blocked = item.blocked_by_manual_game ? " • بازی دستی این سطح را اشغال کرده است" : "";
     return '<div class="system-clock-card">' +
       '<strong>' + safeText(autopilotLevelLabel(item.level)) + '</strong>' +
-      '<div class="meta">' + (item.existing_system_game ? 'بازی سیستمی فعال؛ ساخت بازی بعدی پس از پایان این دور' : item.ready_to_generate ? 'آماده ساخت بازی' : 'نیازمند تنظیم یا منتظر آزادشدن سطح') +
+      '<div class="meta">' + (payload?.maintenance_paused === true ? 'توقف تعمیرات فعال است؛ ساخت و شروع خودکار متوقف شده' : item.existing_system_game ? 'بازی سیستمی فعال؛ ساخت بازی بعدی پس از پایان این دور' : item.ready_to_generate ? 'آماده ساخت بازی' : 'نیازمند تنظیم یا منتظر آزادشدن سطح') +
       active + blocked + '</div>' +
       '<div class="meta">' + (missing.length ? 'موارد باقی‌مانده: ' + safeText(missing.join('، ')) : 'تمام کنترل‌های پایه تأیید شدند') +
       '</div></div>';
   }).join("") || '<div class="empty">اطلاعات آمادگی زمان‌بند موجود نیست.</div>';
 }
 
+function renderAutopilotMaintenance() {
+  const button = getEl("adminAutopilotMaintenanceBtn");
+  const status = getEl("adminAutopilotMaintenanceStatus");
+  const runtime = autopilotMaintenanceRuntime;
+  const known = typeof runtime?.maintenance_paused === "boolean";
+  const paused = known && runtime.maintenance_paused;
+  if (status) {
+    status.textContent = !known ? "وضعیت توقف از سرور تأیید نشده است." :
+      paused ? "توقف موقت فعال است؛ ساخت و شروع خودکار متوقف شده‌اند." :
+      runtime.runtime_enabled ? "زمان‌بند از نظر حالت تعمیرات آزاد است." : "توقف تعمیرات خاموش است؛ زمان‌بند سرور غیرفعال است.";
+  }
+  if (button) {
+    button.disabled = autopilotMaintenanceBusy || !known || runtime?.can_manage_maintenance !== true;
+    button.textContent = autopilotMaintenanceBusy ? "در حال ثبت و بررسی..." :
+      paused ? "پایان تعمیرات و آزادسازی زمان‌بند" : "توقف موقت زمان‌بند خودکار";
+  }
+}
+
+async function saveAutopilotMaintenance() {
+  const previous = autopilotMaintenanceRuntime;
+  if (autopilotMaintenanceBusy || previous?.can_manage_maintenance !== true ||
+      typeof previous?.maintenance_paused !== "boolean") return;
+  const paused = !previous.maintenance_paused;
+  const warning = paused
+    ? "ساخت بازی و شروع خودکار متوقف می‌شوند. بازی‌های در حال اجرا ادامه دارند. خرید کارت و بازی دستی قفل نمی‌شوند. ادامه می‌دهید؟"
+    : "ساخت و شروع خودکار طبق تنظیمات قبلی هر سطح آزاد می‌شود. بازی‌های آماده از شمارش معکوس تازه شروع می‌شوند. ادامه می‌دهید؟";
+  if (!window.confirm(warning)) return;
+
+  autopilotMaintenanceBusy = true;
+  autopilotMaintenanceEpoch += 1;
+  renderAutopilotMaintenance();
+  setHint("adminAutopilotMaintenanceHint", "در حال ثبت وضعیت در سرور...");
+  try {
+    const out = await apiFetch("/mini-api/admin/autopilot/maintenance", {
+      method: "PUT", body: { paused },
+    });
+    if (out?.ok !== true || out?.paused !== paused) throw new Error("سرور وضعیت درخواستی را تأیید نکرد.");
+    autopilotMaintenanceRuntime = { ...previous, maintenance_paused: paused };
+    systemGameClockRuntimeReady = Boolean(previous.runtime_enabled) && !paused;
+    const message = paused ? "توقف موقت زمان‌بند ثبت شد." : "توقف موقت برداشته شد.";
+    setHint("adminAutopilotMaintenanceHint", message, "success");
+    showToast(message, "success");
+  } catch (err) {
+    // A lost response may follow a committed transaction; never assume rollback.
+    autopilotMaintenanceRuntime = null;
+    systemGameClockRuntimeReady = false;
+    const message = "نتیجه عملیات تأیید نشد؛ وضعیت دوباره از سرور خوانده می‌شود. " +
+      localizeApiError(err?.message || err);
+    setHint("adminAutopilotMaintenanceHint", message, "error");
+    showToast(message, "error");
+  } finally {
+    autopilotMaintenanceBusy = false;
+    autopilotMaintenanceEpoch += 1;
+    renderAutopilotMaintenance();
+    renderSystemGameClocks();
+    await refreshSystemGameClocks().catch(() => {});
+  }
+}
+
 async function refreshSystemGameClocks() {
   if (!state.admin?.enabled) return;
+  const sequence = ++systemClockRefreshSequence;
+  const epoch = autopilotMaintenanceEpoch;
   const [games, runtime, readiness] = await Promise.all([
     apiFetch("/mini-api/admin/games?status=LOBBY,RUNNING&limit=200"),
     apiFetch("/mini-api/admin/autopilot/runtime").catch(() => null),
     apiFetch("/mini-api/admin/autopilot/readiness").catch(() => null),
   ]);
+  // Ignore out-of-order polls and snapshots started before a maintenance write.
+  if (sequence !== systemClockRefreshSequence || epoch !== autopilotMaintenanceEpoch || autopilotMaintenanceBusy) return;
+  autopilotMaintenanceRuntime = runtime;
+  renderAutopilotMaintenance();
   renderAutopilotReadiness(readiness);
   const serverTime = parseApiDate(games?.server_now).getTime();
   if (Number.isFinite(serverTime)) systemGameClockOffsetMs = serverTime - Date.now();
   systemGameClockRows = (Array.isArray(games?.items) ? games.items : [])
     .filter((game) => String(game.execution_source || "").toUpperCase() === "SYSTEM");
-  systemGameClockRuntimeReady = Boolean(runtime?.runtime_enabled);
+  systemGameClockRuntimeReady = Boolean(runtime?.runtime_enabled) && runtime?.maintenance_paused !== true;
   systemGameDrawWorkerReady = Boolean(runtime?.auto_draw_enabled);
   systemGameClockLastSync = Date.now();
   renderSystemGameClocks();
@@ -10700,6 +10771,9 @@ async function boot() {
   bind("adminGameModeAutoBtn", "click", () => setAdminGameMode("AUTO"));
   restoreAdminGameMode();
 
+  bind("adminAutopilotMaintenanceBtn", "click", () => saveAutopilotMaintenance().catch((err) => {
+    showToast(localizeApiError(err?.message || err), "error");
+  }));
   bind("adminAutopilotRefreshBtn", "click", () =>
     runManualRefresh("adminAutopilotRefreshBtn", () => {
       return refreshAdminAutopilotConfig({ force: true });
