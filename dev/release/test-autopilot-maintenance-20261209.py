@@ -153,6 +153,10 @@ readiness_url = "/mini-api/admin/autopilot/readiness"
 
 def checked(response, status=200):
     assert response.status_code == status, f"HTTP {response.status_code}, expected {status}: {response.text[:400]}"
+    # Expected HTTP errors may have a plain-text body (e.g. intentional 500).
+    # Keep successful response JSON assertions strict.
+    if status >= 400:
+        return None
     return response.json()
 
 assert checked(client.get(runtime_url))["maintenance_paused"] is False
