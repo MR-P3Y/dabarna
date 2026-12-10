@@ -9,6 +9,13 @@ from sqlalchemy import and_, func, or_, select
 from app.core import config as cfg
 from app.core.db import SessionLocal
 from app.core.redis_client import RedisLock
+from app.core.worker_shutdown import (
+    WorkerShutdown,
+    expected_lock_disconnect,
+    release_worker_lock,
+    shutdown_requested,
+    wait_for_completion,
+)
 from app.models.game import Game, GameCard
 from app.models.game_autopilot import GameAutopilotConfig
 from app.models.user import User
@@ -337,13 +344,13 @@ class GameAutopilotWorker:
             return "created"
 
     @staticmethod
-    def run_once() -> dict[str, object]:
+    def run_once(shutdown: WorkerShutdown | None = None) -> dict[str, object]:
         result: dict[str, object] = {
             "runtime_enabled": bool(cfg.GAME_AUTOPILOT_RUNTIME_ENABLED),
             "levels": {},
             "failed": 0,
         }
-        if not cfg.GAME_AUTOPILOT_RUNTIME_ENABLED:
+        if not cfg.GAME_AUTOPILOT_RUNTIME_ENABLED or shutdown_requested(shutdown):
             return result
 
         ttl_ms = max(8_000, int(cfg.GAME_AUTOPILOT_TICK_SECONDS) * 4_000)
@@ -352,14 +359,19 @@ class GameAutopilotWorker:
             if not lock.acquire():
                 result["lock"] = "busy"
                 return result
-        except Exception:
+        except Exception as exc:
+            if expected_lock_disconnect(exc, shutdown):
+                log.info("autopilot worker: Redis disconnected during shutdown (lock acquisition)")
+                return result
             result["lock"] = "unavailable"
-            log.warning("autopilot worker lock unavailable; cycle skipped", exc_info=True)
+            log.exception("autopilot worker lock unavailable; cycle skipped")
             return result
 
         try:
             level_results: dict[str, str] = {}
             for level in AUTOPILOT_LEVELS:
+                if shutdown_requested(shutdown):
+                    break
                 try:
                     state = GameAutopilotWorker._run_level(str(level))
                     level_results[str(level)] = state
@@ -370,13 +382,10 @@ class GameAutopilotWorker:
             result["levels"] = level_results
             return result
         finally:
-            try:
-                lock.release()
-            except Exception:
-                log.warning("autopilot worker lock release failed", exc_info=True)
+            release_worker_lock(lock, shutdown, log, "autopilot worker")
 
 
-async def run_game_autopilot_worker_forever(stop_event: asyncio.Event) -> None:
+async def run_game_autopilot_worker_forever(stop_event: WorkerShutdown) -> None:
     tick = max(1, int(cfg.GAME_AUTOPILOT_TICK_SECONDS))
     log.info(
         "game autopilot worker started: tick=%ss system_user_id=%s",
@@ -385,7 +394,8 @@ async def run_game_autopilot_worker_forever(stop_event: asyncio.Event) -> None:
     )
     while not stop_event.is_set():
         try:
-            stats = await asyncio.to_thread(GameAutopilotWorker.run_once)
+            cycle = asyncio.create_task(asyncio.to_thread(GameAutopilotWorker.run_once, stop_event))
+            stats = await wait_for_completion(cycle)
             levels = stats.get("levels") if isinstance(stats, dict) else {}
             if isinstance(levels, dict) and any(
                 value in {"created", "countdown_armed", "started", "failed"}

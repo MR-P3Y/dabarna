@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -16,6 +17,10 @@ log = logging.getLogger(__name__)
 
 class CryptoChainUnavailable(RuntimeError):
     pass
+
+
+class CryptoScanInterrupted(Exception):
+    """Local shutdown interrupted a scan before its results were complete."""
 
 
 def _utc_timestamp(value: datetime) -> float:
@@ -48,11 +53,14 @@ class CryptoChainService:
         destination_address: str | None = None,
         until: datetime | None = None,
         strict: bool = False,
+        should_stop: Callable[[], bool] | None = None,
     ) -> list[ChainTransfer]:
         normalized = str(network or "").strip().upper()
         if until is not None and _utc_timestamp(until) < _utc_timestamp(since):
             raise CryptoChainUnavailable("Invalid scan interval")
         extra = {"until": until, "strict": strict}
+        if should_stop is not None:
+            extra["should_stop"] = should_stop
         if normalized == "TRON":
             return cls._list_tron_usdt(since=since, include_pending=include_pending, destination_address=destination_address, **extra)
         if normalized == "TON":
@@ -76,6 +84,7 @@ class CryptoChainService:
         destination_address: str | None = None,
         until: datetime | None = None,
         strict: bool = False,
+        should_stop: Callable[[], bool] | None = None,
     ) -> list[ChainTransfer]:
         address = str(destination_address if destination_address is not None else cfg.CRYPTO_TRON_USDT_ADDRESS).strip()
         if not address:
@@ -103,6 +112,8 @@ class CryptoChainService:
             visited: set[str] = set()
             collected: list[dict[str, Any]] = []
             for _ in range(20):
+                if should_stop is not None and should_stop():
+                    raise CryptoScanInterrupted
                 query = dict(params)
                 if fingerprint:
                     query["fingerprint"] = fingerprint
@@ -195,6 +206,7 @@ class CryptoChainService:
         destination_address: str | None = None,
         until: datetime | None = None,
         strict: bool = False,
+        should_stop: Callable[[], bool] | None = None,
     ) -> list[ChainTransfer]:
         address = str(destination_address if destination_address is not None else cfg.CRYPTO_TON_ADDRESS).strip()
         if not address:
@@ -213,6 +225,8 @@ class CryptoChainService:
         with cls._client() as client:
             rows: list[dict[str, Any]] = []
             for page in range(20):
+                if should_stop is not None and should_stop():
+                    raise CryptoScanInterrupted
                 response = client.get(
                     f"{cfg.CRYPTO_TONCENTER_BASE_URL}/api/v3/transactions",
                     params={**params, "offset": page * 100},

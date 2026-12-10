@@ -7,6 +7,8 @@ from pathlib import Path
 MINI_DIR = Path(__file__).resolve().parents[1] / "app" / "static" / "mini"
 CSS = (MINI_DIR / "styles.css").read_text(encoding="utf-8")
 INDEX = (MINI_DIR / "index.html").read_text(encoding="utf-8")
+ENGLISH = (MINI_DIR / "en.html").read_text(encoding="utf-8")
+THEME = (MINI_DIR / "theme.css").read_text(encoding="utf-8")
 
 
 def _relative_luminance(hex_color: str) -> float:
@@ -30,9 +32,9 @@ def _contrast_ratio(a: str, b: str = "#ffffff") -> float:
 
 
 def test_light_theme_semantic_text_colors_meet_normal_text_contrast() -> None:
-    variables = dict(
-        re.findall(r"--(ui-[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;", CSS)
-    )
+    light = re.search(r'html\[data-theme="light"\]\s*\{([^}]+)\}', THEME).group(1)
+    colors = dict(re.findall(r"--(theme-[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;", light))
+    variables = dict(re.findall(r"--(ui-[a-z0-9-]+)\s*:\s*var\(--(theme-[a-z0-9-]+)\)\s*;", CSS))
     expected = {
         "ui-success-text",
         "ui-danger-text",
@@ -44,8 +46,9 @@ def test_light_theme_semantic_text_colors_meet_normal_text_contrast() -> None:
     assert expected <= variables.keys()
 
     for name in expected:
-        assert _contrast_ratio(variables[name]) >= 4.5, (
-            f"{name}={variables[name]} is too low contrast on a light surface"
+        color = colors[variables[name]]
+        assert _contrast_ratio(color, colors["theme-surface"]) >= 4.5, (
+            f"{name}={color} is too low contrast on a light surface"
         )
 
 
@@ -70,5 +73,9 @@ def test_critical_light_theme_overrides_exist() -> None:
         assert selector in CSS, f"missing light-theme override: {selector}"
 
 
-def test_stylesheet_cache_token_matches_contrast_release() -> None:
-    assert "./styles.css?v=finance-reject-reasons-20261108" in INDEX
+def test_both_languages_share_versioned_light_theme_stylesheets() -> None:
+    for filename in ("theme.css", "styles.css"):
+        pattern = rf'href="\./{re.escape(filename)}\?v=([^"]+)"'
+        versions = re.findall(pattern, INDEX)
+        assert len(versions) == 1
+        assert re.findall(pattern, ENGLISH) == versions
