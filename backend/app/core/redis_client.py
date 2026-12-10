@@ -17,7 +17,9 @@ def get_redis() -> redis.Redis:
     global _client
     with _client_lock:
         if _client is None:
-            _client = redis.Redis.from_url(REDIS_URL, decode_responses=True)
+            _client = redis.Redis.from_url(
+                REDIS_URL, decode_responses=True, socket_connect_timeout=3, socket_timeout=3,
+            )
         return _client
 
 

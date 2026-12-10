@@ -19,7 +19,7 @@ from app.core.worker_shutdown import (
     wait_for_completion,
 )
 from app.models.crypto import CryptoDepositRequest
-from app.services.crypto_chain_service import CryptoChainService
+from app.services.crypto_chain_service import CryptoChainService, CryptoScanInterrupted
 from app.services.crypto_deposit_service import CryptoDepositService, OPEN_STATUSES
 from app.services.crypto_destination_state import rotation_enabled
 from app.services.crypto_scan_observation import record_scan_observation
@@ -63,20 +63,27 @@ class CryptoDepositWorker:
         try:
             if shutdown_requested(shutdown):
                 return stats
-            return CryptoDepositWorker._process_cycle(stats)
+            return CryptoDepositWorker._process_cycle(stats, shutdown=shutdown)
         finally:
             if lock_owned:
                 release_worker_lock(lock, shutdown, log, "crypto worker")
 
     @staticmethod
-    def _process_cycle(stats: dict[str, int]) -> dict[str, int]:
+    def _process_cycle(
+        stats: dict[str, int], *, shutdown: WorkerShutdown | None = None,
+    ) -> dict[str, int]:
+        cancellation = {"should_stop": shutdown.is_set} if shutdown is not None else {}
         for network in ("TRON", "TON"):
+            if shutdown_requested(shutdown):
+                return stats
             # Invoice destinations are immutable snapshots. A wallet rotation must
             # keep monitoring every outstanding invoice destination, not just env.
             destinations = CryptoDepositWorker._network_open_destinations(network)
             if not destinations:
                 continue
             for address in destinations:
+                if shutdown_requested(shutdown):
+                    return stats
                 retired = None
                 if rotation_enabled():
                     with SessionLocal() as db:
@@ -88,8 +95,11 @@ class CryptoDepositWorker:
                 try:
                     transfers = CryptoChainService.list_incoming(
                         network=network, since=since, destination_address=address,
+                        **cancellation,
                         **({'until':_utcnow().replace(microsecond=0),'strict':True} if retired else {}),
                     )
+                except CryptoScanInterrupted:
+                    return stats
                 except Exception as exc:
                     log.warning("crypto chain scan failed: network=%s address_hash=%s error_type=%s",
                                 network, hashlib.sha256(address.encode()).hexdigest()[:12], type(exc).__name__)
@@ -100,6 +110,10 @@ class CryptoDepositWorker:
                 stats["transfers"] += len(transfers)
                 processing_complete = True
                 for transfer in transfers:
+                    if shutdown_requested(shutdown):
+                        # The next cycle must revisit this address. An incomplete
+                        # set of transfers cannot advance scan coverage.
+                        return stats
                     with SessionLocal() as db:
                         try:
                             if retired:
@@ -138,6 +152,8 @@ class CryptoDepositWorker:
                     historical_gap=historical_gap, transfer_count=len(transfers),
                 )
 
+        if shutdown_requested(shutdown):
+            return stats
         with SessionLocal() as db:
             try:
                 stats["expired"] = CryptoDepositService.expire_due(db)

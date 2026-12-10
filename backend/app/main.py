@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse
+from redis.exceptions import BusyLoadingError, ConnectionError, TimeoutError as RedisTimeoutError
 from sqlalchemy import text
 from app.core.db import engine
 from app.core.redis_client import close_redis, get_redis
@@ -38,12 +39,33 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 log = logging.getLogger(__name__)
+REDIS_STARTUP_RETRY_SECONDS = 20.0
 
 
 def _report_worker_failure(task: asyncio.Task) -> None:
     if not task.cancelled() and (exc := task.exception()) is not None:
         log.error("background worker exited: %s", task.get_name(),
                   exc_info=(type(exc), exc, exc.__traceback__))
+
+
+async def _wait_for_redis(stop_event: WorkerShutdown) -> None:
+    deadline = asyncio.get_running_loop().time() + REDIS_STARTUP_RETRY_SECONDS
+    while not stop_event.is_set():
+        try:
+            ping = asyncio.create_task(asyncio.to_thread(lambda: get_redis().ping()))
+            if not await wait_for_completion(ping):
+                raise RuntimeError("Redis did not acknowledge the startup ping")
+            return
+        except (ConnectionError, RedisTimeoutError) as exc:
+            if type(exc) not in (ConnectionError, RedisTimeoutError, BusyLoadingError):
+                raise
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=min(remaining, 0.5))
+        except TimeoutError:
+            pass
 
 
 @asynccontextmanager
@@ -53,9 +75,7 @@ async def lifespan(app: FastAPI):
     tasks: list[asyncio.Task] = []
     try:
         # Redis also backs request paths, even with all periodic workers disabled.
-        ping = asyncio.create_task(asyncio.to_thread(lambda: get_redis().ping()))
-        if not await wait_for_completion(ping):
-            raise RuntimeError("Redis did not acknowledge the startup ping")
+        await _wait_for_redis(stop_event)
         if stop_event.is_set():
             yield
             return

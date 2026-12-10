@@ -140,7 +140,8 @@ def test_shutdown_lock_release_keeps_unexpected_errors_visible(monkeypatch, capl
     assert any(record.exc_info for record in caplog.records) is not expected
 
 
-def test_backend_startup_and_redis_pool_lifecycle(disposable_redis, disable_workers):
+def test_backend_startup_and_redis_pool_lifecycle(disposable_redis, disable_workers, monkeypatch):
+    monkeypatch.setattr(main, "REDIS_STARTUP_RETRY_SECONDS", 0)
     async def exercise():
         async with main.lifespan(main.app):
             initial_client = redis_client.get_redis()
@@ -157,7 +158,38 @@ def test_backend_startup_and_redis_pool_lifecycle(disposable_redis, disable_work
     asyncio.run(exercise())
 
 
-def test_uvicorn_process_handles_sigterm(disposable_redis):
+def test_delayed_redis_socket_holds_startup(disposable_redis, disable_workers, monkeypatch):
+    socket = Path(redis_client.REDIS_URL.removeprefix("unix://").split("?")[0])
+    hidden = socket.with_name("pending.sock")
+    socket.rename(hidden)
+    attempted = threading.Event()
+    original = Redis.ping
+
+    def ping(client):
+        try:
+            return original(client)
+        except ConnectionError:
+            attempted.set()
+            raise
+
+    monkeypatch.setattr(Redis, "ping", ping)
+
+    async def exercise():
+        context = main.lifespan(main.app)
+        startup = asyncio.create_task(context.__aenter__())
+        try:
+            assert await asyncio.to_thread(attempted.wait, 5)
+            assert not startup.done()
+        finally:
+            hidden.rename(socket)
+        await asyncio.wait_for(startup, 5)
+        await context.__aexit__(None, None, None)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("redis_first", [False, True])
+def test_uvicorn_process_handles_sigterm(disposable_redis, redis_first):
     env = {
         **os.environ,
         "DATABASE_URL": "sqlite+pysqlite:///:memory:",
@@ -181,8 +213,15 @@ def test_uvicorn_process_handles_sigterm(disposable_redis):
                 while not socket.exists() and process.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.02)
                 assert socket.exists(), log_path.read_text(encoding="utf-8")
+                if redis_first:
+                    disposable_redis.terminate()
+                    assert disposable_redis.wait(timeout=5) == 0
+                started = time.monotonic()
                 process.terminate()
+                if not redis_first:
+                    disposable_redis.terminate()
                 assert process.wait(timeout=10) in (0, -signal.SIGTERM)
+                print(f"Uvicorn SIGTERM to exit (Redis first={redis_first}): {time.monotonic() - started:.3f}s")
                 logs = log_path.read_text(encoding="utf-8")
                 assert "Application shutdown complete." in logs
                 assert "Traceback" not in logs
@@ -243,6 +282,55 @@ def test_signal_stops_workers_and_cancellation_does_not_close_pool_early(monkeyp
 
 def assert_completed(completed: threading.Event) -> None:
     assert completed.is_set(), "Redis close preceded completion of the worker thread"
+
+
+def test_active_crypto_scan_stops_before_next_page(disposable_redis, monkeypatch, caplog):
+    worker = crypto_worker.CryptoDepositWorker
+    reads = Mock()
+    observations = Mock()
+    monkeypatch.setattr(crypto_worker, "rotation_enabled", lambda: False)
+    monkeypatch.setattr(worker, "_network_open_destinations", lambda _: ["test-ton-wallet"])
+    monkeypatch.setattr(worker, "_network_scan_since", lambda *args, **kwargs: crypto_worker._utcnow())
+    monkeypatch.setattr(worker, "_record_scan", observations)
+    monkeypatch.setattr(crypto_worker, "SessionLocal", Mock(side_effect=AssertionError("unexpected transaction")))
+
+    async def exercise():
+        shutdown = WorkerShutdown()
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        finish = threading.Event()
+        response = Mock()
+        response.json.return_value = {"data": [], "meta": {"fingerprint": "page-two"}}
+        client = Mock()
+        client.__enter__ = Mock(return_value=client)
+        client.__exit__ = Mock(return_value=False)
+
+        def first_page(*args, **kwargs):
+            reads(*args, **kwargs)
+            loop.call_soon_threadsafe(entered.set)
+            assert finish.wait(5)
+            return response
+
+        client.get = first_page
+        monkeypatch.setattr(crypto_worker.CryptoChainService, "_client", lambda: client)
+        task = asyncio.create_task(crypto_worker.run_crypto_worker_forever(shutdown))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            shutdown.request()
+            disposable_redis.terminate()
+            await asyncio.to_thread(disposable_redis.wait, 5)
+        finally:
+            finish.set()
+        started = time.monotonic()
+        await asyncio.wait_for(task, 5)
+        print(f"Crypto scan drain after in-flight response: {time.monotonic() - started:.3f}s")
+        reads.assert_called_once()
+        observations.assert_not_called()
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(exercise())
+    assert "Redis disconnected during shutdown (lock release)" in caplog.text
+    assert not any(record.exc_info for record in caplog.records)
 
 
 @pytest.mark.parametrize("module,worker",

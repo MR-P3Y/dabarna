@@ -12,6 +12,7 @@ os.environ.setdefault("DATABASE_URL", "sqlite+pysqlite:///:memory:")
 os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6379/0")
 
 from app.models.game_autopilot import GameAutopilotConfig
+from app.models.settings import AppSetting
 from app.services.game_autopilot_worker import GameAutopilotWorker
 
 
@@ -44,7 +45,7 @@ class AutopilotLifecycleGuardTests(unittest.TestCase):
             )
             return result, ensure, count, start
 
-    def execute_level(self, *, active=None, latest=None):
+    def execute_level(self, *, active=None, latest=None, paused=False):
         with ExitStack() as stack:
             session = stack.enter_context(
                 patch("app.services.game_autopilot_worker.SessionLocal")
@@ -80,17 +81,20 @@ class AutopilotLifecycleGuardTests(unittest.TestCase):
                 )
             )
             db = session.return_value.__enter__.return_value
-            db.get.side_effect = (
-                lambda cls, key, **kwargs: self.config
-                if cls is GameAutopilotConfig
-                else SimpleNamespace(id=42)
-            )
+            rows = {GameAutopilotConfig: self.config, AppSetting: SimpleNamespace(v_json={"paused": paused})}
+            db.get.side_effect = lambda cls, key, **kwargs: rows.get(cls, SimpleNamespace(id=42))
             create.return_value = SimpleNamespace(
                 id=9002, status="LOBBY", execution_source="SYSTEM",
                 draw_mode="AUTO", draw_mode_locked_at=None,
             )
             state = GameAutopilotWorker._run_level("LOW")
             return state, db, create, ensure, active_game, ended_game
+
+    def test_maintenance_stops_level_before_game_queries(self):
+        state, _, create, _, active, ended = self.execute_level(paused=True)
+        self.assertEqual(state, "maintenance_paused")
+        for operation in (create, active, ended):
+            operation.assert_not_called()
 
     def test_single_player_never_arms_countdown_or_starts(self):
         result, _, _, start = self.manage(1)
