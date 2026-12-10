@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Build a narrow overlay on each reviewed PR72 image, then check Compose overrides.
+"""Build a narrow overlay on the reviewed PR72 Core image, then check Compose overrides.
 
-Run on an isolated Docker engine with the original images preloaded. This script
+Run on an isolated Docker engine with the original Core image preloaded. This script
 does not start containers, pull images, deploy, migrate, or seed a database.
 """
 from __future__ import annotations
@@ -19,10 +19,9 @@ SOURCE = "8409b73b0370ce28b72de507222120da272881c2"
 ROOT = Path(__file__).resolve().parents[2]
 START = ["python", "-m", "app.server"]
 STOP_GRACE = "120s"
-LAYERS = {
-    "core": ("backend", "f62d74c7ed557a9a066409496c3b2f790f33603451c5d21f70b669b6f81787c0"),
-    "player": ("davarna-player-ui-pr70", "9eb0358a7f2e122fb264a029283145c7dcb6c2558edc472e9d064bb94a793de2"),
-}
+CORE_IMAGE = "dabarna-backend:pr72-core-8a843d57dbf9"
+CORE_ID = "sha256:f62d74c7ed557a9a066409496c3b2f790f33603451c5d21f70b669b6f81787c0"
+CORE_SERVICE = "backend"
 EXISTING = (
     "app/core/redis_client.py",
     "app/main.py",
@@ -69,14 +68,8 @@ def require_entrypoint(value):
 
 def require_legacy_listener(command):
     args = shlex.split(command) if isinstance(command, str) else list(command or [])
-    if len(args) == 3 and args[:2] in (["sh", "-c"], ["/bin/sh", "-c"]):
-        args = shlex.split(args[2].rsplit("&&", 1)[-1])
-    if args and args[0] == "exec":
-        args = args[1:]
-    if args[:3] == ["python", "-m", "uvicorn"]:
-        args = args[2:]
     require(args == ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"],
-            "previous listener or Uvicorn options require manual review")
+            "effective legacy command differs from the inspected NODE2 Core listener")
 
 
 def validate_compose(path, service, base, candidate, base_config, candidate_config, output):
@@ -89,6 +82,8 @@ def validate_compose(path, service, base, candidate, base_config, candidate_conf
                        else base_config.get("Entrypoint"))
     require_legacy_listener(old_service.get("command") if old_service.get("command") is not None
                             else base_config.get("Cmd"))
+    signal = old_service.get("stop_signal") or base_config.get("StopSignal") or "SIGTERM"
+    require(signal in ("SIGTERM", "TERM", "15"), "non-SIGTERM stop signal requires manual review")
 
     payload = {"services": {service: {"image": candidate, "command": START, "stop_grace_period": STOP_GRACE}}}
     output.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -105,14 +100,6 @@ def validate_compose(path, service, base, candidate, base_config, candidate_conf
         old_service.pop(key, None)
         new_service.pop(key, None)
     require(before == resolved, "unexpected effective Compose change")
-    if service == "davarna-player-ui-pr70":
-        env = new_service.get("environment") or {}
-        true = ("1", "true", "yes", "on")
-        require(str(env.get("GAME_AUTO_DRAW_ENABLED", "true")).lower() not in true
-                and str(env.get("GAME_AUTOPILOT_RUNTIME_ENABLED", "false")).lower() not in true
-                and (str(env.get("CRYPTO_PAYMENTS_ENABLED", "false")).lower() not in true
-                     or str(env.get("CRYPTO_AUTO_CONFIRM_ENABLED", "true")).lower() not in true),
-                "player worker flags require review")
 
 
 def merge_overlay(ref, root, module):
@@ -170,34 +157,24 @@ def build(role, base, ref, original):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ref", default="HEAD")
-    parser.add_argument("--core-compose", type=Path)
-    parser.add_argument("--player-compose", type=Path)
+    parser.add_argument("--core-compose", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="new directory for candidate manifest and overlays")
     args = parser.parse_args()
-    require(bool(args.core_compose) == bool(args.player_compose), "provide both reviewed Compose inputs or neither")
     ref = run("git", "rev-parse", "--verify", f"{args.ref}^{{commit}}").decode().strip()
     require(re.fullmatch(r"[a-f0-9]{40}", ref), "invalid commit SHA")
     run("git", "merge-base", "--is-ancestor", SOURCE, ref)
-    originals = {}
-    for role, (_, digest) in LAYERS.items():
-        tag = f"dabarna-backend:pr72-{role}-8a843d57dbf9"
-        metadata = image(tag)
-        require(metadata["Id"] == f"sha256:{digest}", f"{role}: mismatched PR72 image ID")
-        require_entrypoint(metadata["Config"].get("Entrypoint"))
-        originals[role] = (tag, metadata)
+    original = image(CORE_IMAGE)
+    require(original["Id"] == CORE_ID, "mismatched PR72 Core image ID")
+    require_entrypoint(original["Config"].get("Entrypoint"))
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    manifest = {"ref": ref, "compose_verified": bool(args.core_compose), "images": {}}
-    for role, (service, _) in LAYERS.items():
-        tag, original = originals[role]
-        candidate, result = build(role, tag, ref, original)
-        compose_path = getattr(args, f"{role}_compose")
-        if compose_path:
-            validate_compose(compose_path.resolve(), service, tag, candidate,
-                             original["Config"], result["Config"], args.output / f"{role}-override.json")
-        manifest["images"][role] = {"tag": candidate, "id": result["Id"], "base_id": original["Id"]}
-        print(f"{role}: {candidate} {result['Id']}")
+    candidate, result = build("core", CORE_IMAGE, ref, original)
+    validate_compose(args.core_compose.resolve(), CORE_SERVICE, CORE_IMAGE, candidate,
+                     original["Config"], result["Config"], args.output / "core-override.json")
+    manifest = {"ref": ref, "compose_verified": True,
+                "images": {"core": {"tag": candidate, "id": result["Id"], "base_id": original["Id"]}}}
     (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print("Compose verified" if args.core_compose else "Compose verification pending")
+    print(f"Core: {candidate} {result['Id']}")
+    print("Core Compose verified")
     print("Build-only complete")
 
 

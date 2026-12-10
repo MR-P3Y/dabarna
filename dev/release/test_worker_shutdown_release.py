@@ -12,8 +12,7 @@ SPEC = importlib.util.spec_from_file_location("shutdown_release", SCRIPT)
 release = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(release)
 
-OLD_CMD = ["sh", "-c", "alembic upgrade head && python -m app.scripts.seed_initial && "
-           "uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+OLD_CMD = ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 BASE = "dabarna-backend:pr72-core-8a843d57dbf9"
 CANDIDATE = "dabarna-backend:worker-shutdown-core-0123456789ab"
 
@@ -48,6 +47,17 @@ def test_effective_compose_must_activate_entrypoint(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="wrong effective command"):
         release.validate_compose(Path("synthetic.json"), "backend", BASE, CANDIDATE,
                                  {"Cmd": OLD_CMD}, {"Cmd": release.START}, tmp_path / "override.json")
+
+
+def test_effective_player_listener_is_rejected(monkeypatch, tmp_path):
+    player = ["python", "-m", "uvicorn", "player_entry:app", "--lifespan", "off",
+              "--host", "0.0.0.0", "--port", "8000"]
+    before = {"services": {"backend": {"image": BASE, "command": player}}}
+    monkeypatch.setattr(release, "compose", lambda *_: before)
+    with pytest.raises(RuntimeError, match="NODE2 Core listener"):
+        release.validate_compose(Path("synthetic.json"), "backend", BASE, CANDIDATE,
+                                 {"Cmd": OLD_CMD}, {"Cmd": release.START}, tmp_path / "override.json")
+    assert not (tmp_path / "override.json").exists()
 
 
 def test_actual_compose_override_keeps_environment_and_network(tmp_path):
