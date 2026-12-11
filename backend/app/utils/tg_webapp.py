@@ -35,6 +35,8 @@ def parse_init_data(init_data: str) -> TelegramWebAppInitData:
             user_obj = json.loads(data["user"])
         except Exception as e:
             raise TelegramInitDataError("invalid user json") from e
+        if not isinstance(user_obj, dict):
+            raise TelegramInitDataError("invalid user json")
 
     if "auth_date" in data and data["auth_date"]:
         try:
