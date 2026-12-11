@@ -135,7 +135,7 @@ def reset(order,settings):
     def check(query):
         statements.extend(["INSERT INTO reset_assert SELECT IF(("+query+"),2,1)","DELETE FROM reset_assert WHERE ok=2"])
     for query,_ in guard_sql(): check(query)
-    check("SELECT COUNT(*)=7 FROM user_roles")
+    check("SELECT COUNT(*)="+str(len(ROLES))+" FROM user_roles")
     for t in order:
         if t=="wallets":
             statements.append("DELETE FROM wallets WHERE user_id NOT IN ("+KEEP+")")
@@ -147,7 +147,7 @@ def reset(order,settings):
     for t in sorted(FULL): check("SELECT COUNT(*)=0 FROM "+t)
     check("SELECT COUNT(*)=5 AND SUM(id IN ("+KEEP+"))=5 FROM users")
     check("SELECT COUNT(*)=0 FROM wallets WHERE balance<>0 OR user_id NOT IN ("+KEEP+")")
-    check("SELECT COUNT(*)=7 FROM user_roles")
+    check("SELECT COUNT(*)="+str(len(ROLES))+" FROM user_roles")
     check("SELECT COUNT(*)=0 FROM app_settings WHERE "+REMOVE)
     check("SELECT COUNT(*)="+str(len(settings))+" FROM app_settings")
     for k,h in settings.items():
