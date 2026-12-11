@@ -140,6 +140,15 @@ function clearMiniSession() {
   state.authReady = false;
   state.currentUserId = 0;
   state.myCardsByGame.clear();
+  state.gameSnapshots.clear();
+  state.liveEventCursorByGame = {};
+  state.latestLiveNumberByGame = {};
+  purchasedGameId = 0;
+  walletReturnGameId = 0;
+  getEl("walletGameReturn").hidden = true;
+  state.gamesCache = [];
+  selectLiveGame(0);
+  clearLiveDashboard();
   cardsTargetId = 0;
   exitCardFocus(false);
   renderReturnGames([]);
@@ -2199,7 +2208,7 @@ function drawGames(items) {
     `;
     applyGameFilter();
     root.querySelector(".game-empty-reload")?.addEventListener("click", () =>
-      refreshGames().catch((err) => setLocalError("gamesHint", err))
+      refreshGames({ manual: true }).catch((err) => setLocalError("gamesHint", err))
     );
     return;
   }
@@ -2295,6 +2304,8 @@ let cardsTargetId = 0;
 let focusGameId = 0;
 let focusSnapshot = null;
 let gamesRequestSerial = 0;
+let liveSelectionRevision = 0;
+let liveOpenSerial = 0;
 let cardsRequestSerial = 0;
 let lastAppliedCardsRequest = 0;
 let eventCueAccount = null;
@@ -2410,14 +2421,15 @@ function exitCardFocus(restoreFocus = true) {
 }
 
 function enterCardFocus(snapshot) {
-  if (!focusEligible(snapshot)) return;
+  const previous = state.gameSnapshots.get(Number(snapshot?.game?.id));
+  if (!focusEligible(snapshot) || (isTerminalLiveStatus(liveStatus(previous)) &&
+      Number(snapshot.last_event_id || 0) <= Number(previous.last_event_id || 0))) return;
   focusGameId = cardsTargetId = Number(snapshot.game.id);
   focusSnapshot = null;
   getEl("cardFocus").hidden = false;
   getEl("cardsPanel").hidden = true;
   if (state.selectedGameId !== focusGameId) {
-    state.selectedGameId = focusGameId;
-    startEventPolling();
+    renderLiveSnapshot(snapshot, focusGameId, { select: true });
   }
   renderFocusSnapshot(snapshot);
   getEl("exitCardFocus").focus();
@@ -2491,19 +2503,6 @@ function sortLiveBarGames(items = state.gamesCache) {
     });
 }
 
-function pickLiveBarGame(items = state.gamesCache) {
-  const list = Array.isArray(items) ? items : [];
-  const selectedId = Number(state.selectedGameId || 0);
-  if (selectedId > 0) {
-    const selected = list.find((g) => Number(g?.id || 0) === selectedId);
-    if (selected) return selected;
-  }
-  const running = list.find((g) => String(g?.status || "").toUpperCase() === "RUNNING");
-  if (running) return running;
-  const lobby = list.find((g) => String(g?.status || "").toUpperCase() === "LOBBY");
-  return lobby || null;
-}
-
 async function openLiveBarGame(gameId, { buy = false } = {}) {
   const gid = Number(gameId || 0);
   if (!gid) return;
@@ -2516,8 +2515,8 @@ async function openLiveBarGame(gameId, { buy = false } = {}) {
 function renderLiveGameBar(items = state.gamesCache) {
   const bar = getEl("liveGameBar");
   if (!bar) return;
-  const liveGames = sortLiveBarGames(items);
-  const game = liveGames[0] || pickLiveBarGame(items);
+  const liveGames = sortLiveBarGames(activeDashboardGames(items));
+  const game = liveGames[0];
   if (!game) {
     state.latestLiveBarGameId = 0;
     state.liveBarExpanded = false;
@@ -2844,7 +2843,7 @@ function openWinnerModal(event) {
   getEl("winnerModalStatus").textContent = "نتیجه بازی ثبت شده است؛ وضعیت پرداخت را از رسید کیف پول بررسی کنید.";
   getEl("winnerCardDetails").innerHTML = rows.map(row => `<div class="winner-card-share"><span>${safeText(winnerCardRef(info.gameId, row.cardId))}</span><strong>${safeText(toman(row.amount))}</strong></div>`).join("");
   getEl("winnerGameBtn").onclick = async () => {
-    try { await openLiveGame(info.gameId, { announce: false }); closeWinnerModal(); switchToView("games"); }
+    try { closeWinnerModal(); switchToView("cards"); await openHistoryModalForGame(info.gameId, { source: "wins" }); }
     catch (error) { showToast(localizeApiError(error?.message || error), "error"); }
   };
   experience.openDialog(modal, closeWinnerModal);
@@ -3021,8 +3020,6 @@ function renderLive(snapshot, options = {}) {
 
   const game = snapshot.game;
   const st = snapshot.state || {};
-  state.gameSnapshots.set(Number(game.id), snapshot);
-
   if (liveGameMeta) {
     liveGameMeta.textContent = `${game.display_code || toFaDigits(game.id)} | ${statusLabel(game.status)} | ${gameRuleUiMeta(game, snapshot).label}`;
   }
@@ -3082,60 +3079,159 @@ function renderLive(snapshot, options = {}) {
   renderLiveGameBar(state.gamesCache);
 }
 
-function pickAutoLiveGameId(gameItems) {
-  const items = Array.isArray(gameItems) ? gameItems : [];
-  const activeIds = new Set(items.map((g) => Number(g?.id || 0)).filter((x) => x > 0));
-  const current = Number(state.selectedGameId || 0);
-  if (current > 0 && activeIds.has(current)) return current;
-  const running = items.find((g) => String(g?.status || "").toUpperCase() === "RUNNING");
-  if (running) return Number(running.id || 0);
-  const lobby = items.find((g) => String(g?.status || "").toUpperCase() === "LOBBY");
-  return lobby ? Number(lobby.id || 0) : 0;
+function liveStatus(snapshot) {
+  return String(snapshot?.state?.status || snapshot?.game?.status || "").toUpperCase();
 }
 
-function renderLiveSnapshot(snapshot, gameId, options = {}) {
-  const gid = Number(snapshot?.game?.id || gameId || 0);
-  if (!gid) return;
+function isTerminalLiveStatus(status) {
+  return ["ENDED", "CANCELLED", "CANCELED"].includes(status);
+}
+
+function activeDashboardGames(items) {
+  return (Array.isArray(items) ? items : []).flatMap(game => {
+    const cachedStatus = liveStatus(state.gameSnapshots.get(Number(game.id)));
+    if (isTerminalLiveStatus(cachedStatus) || !["LOBBY", "RUNNING"].includes(String(game.status).toUpperCase())) return [];
+    return [cachedStatus === "RUNNING" && game.status === "LOBBY" ? { ...game, status: "RUNNING" } : game];
+  });
+}
+
+function pickAutoLiveGameId(gameItems) {
+  const items = activeDashboardGames(gameItems);
+  const current = Number(state.selectedGameId || 0);
+  if (items.some(game => Number(game.id) === current)) return current;
+  return Number((items.find(game => game.status === "RUNNING") || items[0])?.id || 0);
+}
+
+function liveSelectionIsCurrent(gid, revision, account) {
+  return Number(state.selectedGameId || 0) === gid &&
+    revision === liveSelectionRevision && account === state.currentUserId;
+}
+
+function selectLiveGame(gid) {
+  if (Number(state.selectedGameId || 0) === gid) return;
+  stopEventPolling();
+  if (state.miniSocketLiveGameId) sendMiniSocket({ type: "unsubscribe_live" });
+  state.miniSocketLiveGameId = 0;
+  state.selectedGameId = gid;
+  liveSelectionRevision++;
+}
+
+function clearLiveDashboard() {
+  if (liveGameMeta) liveGameMeta.textContent = "-";
+  for (const id of ["gameTimeline", "liveInsights", "liveEvents"]) getEl(id)?.replaceChildren();
+  const box = getEl("liveState");
+  if (box) box.innerHTML = '<div class="empty">در انتظار بازی فعال</div>';
+  renderLiveLink(null);
+  updateBuyActionState({ statusKey: "", myCardsCount: 0 });
+}
+
+function cacheLiveSnapshot(snapshot, gid, { preview = false } = {}) {
+  const status = liveStatus(snapshot);
+  if (Number(snapshot?.game?.id) !== gid ||
+      !(["LOBBY", "RUNNING"].includes(status) || isTerminalLiveStatus(status))) return false;
+  const previous = state.gameSnapshots.get(gid);
+  const previousStatus = liveStatus(previous);
+  const eventId = Number(snapshot.last_event_id || 0);
+  const previousId = Number(previous?.last_event_id || 0);
+  if (eventId < Math.max(previousId, getLiveEventCursor(gid))) return false;
+  // An admin undo can reopen a finished game, but only with a newer server event.
+  if (isTerminalLiveStatus(previousStatus) && !isTerminalLiveStatus(status) && eventId <= previousId) return false;
+  if (previousStatus === "RUNNING" && status === "LOBBY") return false;
+  if (preview && previous && eventId === previousId && status === previousStatus) return false;
+  state.gameSnapshots.set(gid, snapshot);
+  return true;
+}
+
+function clearCompletedGame(gid, snapshot) {
+  if (purchasedGameId === gid) {
+    purchasedGameId = 0;
+    getEl("purchaseCompleteText").textContent = "";
+  }
+  if (walletReturnGameId === gid) {
+    walletReturnGameId = 0;
+    getEl("walletGameReturn").hidden = true;
+    getEl("walletGameReturnLabel").textContent = "";
+  }
+  delete state.latestLiveNumberByGame[gid];
+  state.myCardsByGame.delete(gid);
+  state.gamesCache = activeDashboardGames(state.gamesCache);
+  automationItems = automationItems.filter(item => Number(item.game_id) !== gid);
+  renderAutomationTimeline();
+  renderReturnGames(returnGames.filter(game => Number(game.game_id) !== gid));
+  renderFocusSnapshot(snapshot);
+  if (Number(state.selectedGameId) === gid) {
+    selectLiveGame(0);
+    clearLiveDashboard();
+  }
+  renderLiveGameBar();
+  drawGames(state.gamesCache);
+  refreshRecentResults();
+}
+
+function renderLiveSnapshot(snapshot, gid, options = {}) {
+  if ((!options.select && Number(state.selectedGameId || 0) !== gid) || !cacheLiveSnapshot(snapshot, gid)) return false;
+  if (options.hydrateAdmin) hydrateAdminCallPanelFromSnapshot(gid, snapshot);
   const previousCursor = Number(options.notifyAfterId ?? getLiveEventCursor(gid));
   const canNotify = Boolean(options.notifyFresh) && liveEventCursorKnown(gid);
-  const lastEventId = Number(snapshot?.last_event_id || 0);
-  if (lastEventId < getLiveEventCursor(gid)) return;
-  state.selectedGameId = gid;
-  renderLive(snapshot, { notifyFresh: canNotify, notifyAfterId: previousCursor });
-  markLiveEventCursor(gid, lastEventId);
+  if (isTerminalLiveStatus(liveStatus(snapshot))) {
+    // Process the final events before discarding the live panel. Winner dedup stays intact.
+    if (canNotify) {
+      for (const event of snapshot.recent_events || []) {
+        if (Number(event.id) <= Math.max(previousCursor, getLiveEventCursor(gid))) continue;
+        pushWinnerNotice(event);
+        pushAdminWinnerNotice(event);
+      }
+    }
+    markLiveEventCursor(gid, snapshot.last_event_id);
+    clearCompletedGame(gid, snapshot);
+    if (options.refreshAfterEnd && !state.selectedGameId) refreshGames().catch(() => {});
+    return false;
+  }
+  if (options.select) selectLiveGame(gid);
+  renderLive(snapshot, { notifyFresh: canNotify, notifyAfterId: Math.max(previousCursor, getLiveEventCursor(gid)) });
+  markLiveEventCursor(gid, snapshot.last_event_id);
   if (options.startPolling !== false) startEventPolling();
+  return true;
 }
 
-async function syncAutoLiveGame(gameItems) {
-  if (focusGameId) return;
-  const gid = pickAutoLiveGameId(gameItems);
-  if (!gid) return;
-  try {
-    const cached = state.gameSnapshots.get(gid);
-    if (cached) {
-      renderLiveSnapshot(cached, gid);
-      return;
-    }
-    const snapshot = await apiFetch(`/mini-api/games/${gid}/snapshot?events_limit=${LIVE_EVENTS_LIMIT}`);
-    state.gameSnapshots.set(gid, snapshot);
-    renderLiveSnapshot(snapshot, gid);
-  } catch (err) {
-    console.warn("[mini] auto live snapshot failed", err);
+async function syncAutoLiveGame(gameItems, isCurrent) {
+  const current = Number(state.selectedGameId || 0);
+  if (current) {
+    const revision = liveSelectionRevision;
+    const account = state.currentUserId;
+    const snapshot = await apiFetch(`/mini-api/games/${current}/snapshot?events_limit=${LIVE_EVENTS_LIMIT}`);
+    if (!isCurrent() || !liveSelectionIsCurrent(current, revision, account)) return;
+    renderLiveSnapshot(snapshot, current, { notifyFresh: true });
+    if (state.selectedGameId) return;
   }
+
+  const gid = pickAutoLiveGameId(gameItems);
+  if (!gid) {
+    clearLiveDashboard();
+    return;
+  }
+  const revision = liveSelectionRevision;
+  const snapshot = await apiFetch(`/mini-api/games/${gid}/snapshot?events_limit=${LIVE_EVENTS_LIMIT}`);
+  if (!isCurrent() || revision !== liveSelectionRevision || state.selectedGameId) return;
+  renderLiveSnapshot(snapshot, gid, { select: true });
 }
 
 async function openLiveGame(gameId, options = {}) {
   const gid = Number(gameId);
-  state.selectedGameId = gid;
+  const openSerial = ++liveOpenSerial;
+  const account = state.currentUserId;
+  const revision = liveSelectionRevision;
   const previousCursor = Number(options.notifyAfterId ?? getLiveEventCursor(gid));
   const snapshot = await apiFetch(`/mini-api/games/${gid}/snapshot?events_limit=${LIVE_EVENTS_LIMIT}`);
-  if (Number(state.selectedGameId) !== gid) return;
-  renderLiveSnapshot(snapshot, gid, {
-    notifyFresh: Boolean(options.notifyFresh),
+  if (openSerial !== liveOpenSerial || account !== state.currentUserId ||
+      (revision !== liveSelectionRevision && Number(state.selectedGameId) !== gid)) return;
+  if (renderLiveSnapshot(snapshot, gid, {
+    select: true,
+    hydrateAdmin: true,
+    notifyFresh: Boolean(options.notifyFresh) || isTerminalLiveStatus(liveStatus(snapshot)),
     notifyAfterId: previousCursor,
-  });
-  hydrateAdminCallPanelFromSnapshot(gameId, snapshot);
-  if (options.announce !== false) setHint("liveActionHint", `بازی ${gameDisplayRef(gameId)} انتخاب شد.`, "success");
+    refreshAfterEnd: true,
+  }) && options.announce !== false) setHint("liveActionHint", `بازی ${gameDisplayRef(gameId)} انتخاب شد.`, "success");
 }
 
 function appendEvents(events) {
@@ -3188,9 +3284,9 @@ function sendMiniSocket(payload) {
 
 function subscribeLiveSocket(gameId) {
   const gid = Number(gameId || state.selectedGameId || 0);
-  state.miniSocketLiveGameId = gid;
-  if (!gid) return;
+  if (!gid || state.miniSocketLiveGameId === gid) return;
   if (sendMiniSocket({ type: "subscribe_live", game_id: gid })) {
+    state.miniSocketLiveGameId = gid;
     stopEventPolling();
   }
 }
@@ -3226,6 +3322,7 @@ function stopMiniSocket() {
   if (state.miniSocketReconnectTimer) clearTimeout(state.miniSocketReconnectTimer);
   state.miniSocketReconnectTimer = null;
   state.miniSocketConnected = false;
+  state.miniSocketLiveGameId = 0;
   const ws = state.miniSocket;
   state.miniSocket = null;
   if (ws) {
@@ -3293,6 +3390,7 @@ function handleMiniSocketMessage(event) {
       notifyFresh: true,
       notifyAfterId: previousCursor,
       startPolling: false,
+      refreshAfterEnd: true,
     });
     if (state.admin.enabled && Number(state.admin?.selectedGameId || 0) === gid) {
       refreshAdminAutoDraw(gid).catch(() => {});
@@ -3331,56 +3429,56 @@ function startMiniSocket() {
       ws.send(JSON.stringify({ type: "auth", token: state.token }));
     } catch (_) {}
   });
-  ws.addEventListener("message", handleMiniSocketMessage);
+  ws.addEventListener("message", (event) => {
+    if (state.miniSocket === ws) handleMiniSocketMessage(event);
+  });
   ws.addEventListener("close", () => {
-    if (state.miniSocket === ws) state.miniSocket = null;
+    if (state.miniSocket !== ws) return;
+    state.miniSocket = null;
     state.miniSocketConnected = false;
+    state.miniSocketLiveGameId = 0;
     if (!state.miniSocketManualClose && state.selectedGameId) startEventPolling();
     scheduleMiniSocketReconnect();
   });
   ws.addEventListener("error", () => {
     try { ws.close(); } catch (_) {}
   });
-
-  const markConnected = (event) => {
-    try {
-      const payload = JSON.parse(String(event?.data || "{}"));
-      if (payload?.type === "connected") {
-        state.miniSocketConnected = true;
-        ws.removeEventListener("message", markConnected);
-      }
-    } catch (_) {}
-  };
-  ws.addEventListener("message", markConnected);
 }
 
 function startEventPolling() {
-  stopEventPolling();
   if (!state.selectedGameId) return;
   if (isMiniSocketOpen()) {
     subscribeLiveSocket(state.selectedGameId);
     return;
   }
+  if (state.pollTimer) return;
+  const gid = Number(state.selectedGameId);
+  const revision = liveSelectionRevision;
+  const account = state.currentUserId;
+  let pending = false;
   state.pollTimer = setInterval(async () => {
+    if (pending || !liveSelectionIsCurrent(gid, revision, account)) return;
+    pending = true;
     try {
-      const gid = Number(state.selectedGameId || 0);
       const previousCursor = getLiveEventCursor(gid);
       const events = await apiFetch(
         `/mini-api/games/${gid}/events?after_id=${previousCursor}&limit=${LIVE_EVENTS_LIMIT}`
       );
-      if (events?.length && gid === Number(state.selectedGameId)) {
+      if (events?.length && liveSelectionIsCurrent(gid, revision, account)) {
         const snap = await apiFetch(`/mini-api/games/${gid}/snapshot?events_limit=${LIVE_EVENTS_LIMIT}`);
-        if (gid !== Number(state.selectedGameId)) return;
+        if (!liveSelectionIsCurrent(gid, revision, account)) return;
         renderLiveSnapshot(snap, gid, {
           notifyFresh: true,
           notifyAfterId: previousCursor,
           startPolling: false,
+          refreshAfterEnd: true,
         });
         if (state.admin.enabled && Number(state.admin?.selectedGameId || 0) === gid) {
           refreshAdminAutoDraw(gid).catch(() => {});
         }
       }
     } catch (_) {}
+    finally { pending = false; }
   }, 1200);
 }
 
@@ -3401,18 +3499,6 @@ async function refreshAutoTick() {
     tasks.push(checkAdminFinanceNotifications({ silent: false }));
   }
   await Promise.allSettled(tasks);
-  if (state.selectedGameId && !isMiniSocketOpen()) {
-    try {
-      const gid = Number(state.selectedGameId || 0);
-      const previousCursor = getLiveEventCursor(gid);
-      const snap = await apiFetch(`/mini-api/games/${gid}/snapshot?events_limit=${LIVE_EVENTS_LIMIT}`);
-      renderLiveSnapshot(snap, gid, {
-        notifyFresh: liveEventCursorKnown(gid),
-        notifyAfterId: previousCursor,
-        startPolling: false,
-      });
-    } catch (_) {}
-  }
 }
 
 function startGlobalRefresh() {
@@ -3435,7 +3521,7 @@ async function refreshAutomationTimeline() {
     if (Array.isArray(data.automation) && Number.isFinite(serverMs)) {
       gameStartCountdownServerOffsetMs = serverMs - Date.now();
       automationReceivedAt = serverMs;
-      automationItems = data.automation;
+      automationItems = data.automation.filter(item => !isTerminalLiveStatus(liveStatus(state.gameSnapshots.get(Number(item.game_id)))));
       // A fresh phase can revoke an older game-list countdown immediately.
       state.gamesCache.forEach((game) => {
         const phase = automationItems.find((item) => Number(item.game_id) === Number(game.id));
@@ -3460,7 +3546,7 @@ function stopGlobalRefresh() {
   state.automationPollTimer = null;
 }
 
-async function refreshGames() {
+async function refreshGames({ manual = false } = {}) {
   const sequence = ++gamesRequestSerial;
   const account = state.currentUserId;
   const [gamesSettled, cardsSettled, insightsSettled] = await Promise.allSettled([
@@ -3469,7 +3555,8 @@ async function refreshGames() {
     apiFetch("/mini-api/dashboard/insights"),
   ]);
 
-  if (sequence !== gamesRequestSerial || account !== state.currentUserId) return;
+  const isCurrent = () => sequence === gamesRequestSerial && account === state.currentUserId;
+  if (!isCurrent()) return;
   loadEventCues();
   const gamesRes = gamesSettled.status === "fulfilled" ? gamesSettled.value : null;
   const cardsRes = cardsSettled.status === "fulfilled" ? cardsSettled.value : null;
@@ -3483,14 +3570,11 @@ async function refreshGames() {
     if (Number.isFinite(serverMs)) gameStartCountdownServerOffsetMs = serverMs - Date.now();
     state.gamesCache = gamesRes.items;
     if (Array.isArray(gamesRes.automation) && Number.isFinite(serverMs)) {
-      automationItems = gamesRes.automation;
+      automationItems = gamesRes.automation.filter(item => !isTerminalLiveStatus(liveStatus(state.gameSnapshots.get(Number(item.game_id)))));
       automationReceivedAt = serverMs;
       renderAutomationTimeline();
     }
   }
-
-  renderReturnGames(cards || []);
-  state.myCardsByGame = new Map((cards || []).map(g => [Number(g.game_id), Number(g.card_count)]));
 
   if (insights) {
     state.hotGameId = null;
@@ -3501,23 +3585,41 @@ async function refreshGames() {
   }
   updateHeaderStatus();
 
+  const selected = Number(state.selectedGameId || 0);
+  const journeyIds = [purchasedGameId, walletReturnGameId].filter(id => id && id !== selected);
+  const previewIds = new Set([...journeyIds, ...gameItems.map(game => Number(game.id)).filter(id => id !== selected).slice(0, 10)]);
   const snapshotResults = await Promise.allSettled(
-    gameItems.slice(0, 10).map((g) => apiFetch(`/mini-api/games/${g.id}/snapshot?events_limit=1`))
+    [...previewIds].map(id => apiFetch(`/mini-api/games/${id}/snapshot?events_limit=1`))
   );
   if (sequence !== gamesRequestSerial || account !== state.currentUserId) return;
   snapshotResults.forEach((res) => {
     if (res.status === "fulfilled") {
       const gid = Number(res.value?.game?.id || 0);
-      if (gid) state.gameSnapshots.set(gid, res.value);
+      if (gid && gid !== Number(state.selectedGameId) && cacheLiveSnapshot(res.value, gid, { preview: true }) &&
+          isTerminalLiveStatus(liveStatus(res.value)) && (gid === walletReturnGameId || gid === purchasedGameId)) {
+        clearCompletedGame(gid, res.value);
+      }
     }
   });
 
-  await syncAutoLiveGame(gameItems);
-  if (sequence !== gamesRequestSerial || account !== state.currentUserId) return;
-  renderLiveGameBar(gameItems);
-  drawGames(gameItems);
+  if (cards) {
+    const activeCards = cards.filter(game => !isTerminalLiveStatus(liveStatus(state.gameSnapshots.get(Number(game.game_id)))));
+    renderReturnGames(activeCards);
+    state.myCardsByGame = new Map(activeCards.map(g => [Number(g.game_id), Number(g.card_count)]));
+  }
+
+  try {
+    await syncAutoLiveGame(gameItems, isCurrent);
+  } catch (error) {
+    if (manual && isCurrent()) throw error;
+  }
+  if (!isCurrent()) return;
+  state.gamesCache = activeDashboardGames(gameItems);
+  renderLiveGameBar();
+  drawGames(state.gamesCache);
   drawRecentStats(state.recentGamesStats);
   drawTrustStrip(state.dashboardTrust);
+  if (manual && gamesSettled.status === "rejected") throw gamesSettled.reason;
 }
 
 function localizeCardsShell() {
@@ -5566,6 +5668,9 @@ async function buySelectedGame() {
   if (purchaseInFlight) return;
   purchaseInFlight = true;
   const purchasedId = Number(state.selectedGameId || 0);
+  const revision = liveSelectionRevision;
+  const account = state.currentUserId;
+  const stillSelected = () => liveSelectionIsCurrent(purchasedId, revision, account);
   getEl("buyCardsBtn").disabled = true;
   try {
   if (!state.selectedGameId) {
@@ -5589,14 +5694,14 @@ async function buySelectedGame() {
     }
   }
 
-  if (Number(state.selectedGameId) !== purchasedId) throw new Error("بازی انتخاب‌شده تغییر کرد؛ خرید را برای بازی موردنظر دوباره بررسی کنید.");
+  if (!stillSelected() || isTerminalLiveStatus(liveStatus(state.gameSnapshots.get(purchasedId)))) throw new Error("بازی انتخاب‌شده تغییر کرد؛ خرید را برای بازی موردنظر دوباره بررسی کنید.");
   setHint("buyStatusHint", "در حال خرید کارت...");
   const res = await apiFetch(`/mini-api/games/${purchasedId}/buy`, {
     method: "POST",
     body: { qty, idempotency_key: idem("buy") },
   });
-  setHint("buyStatusHint", `خرید موفق بود. شماره خرید: ${res.purchase_id}`, "success");
-  await Promise.allSettled([refreshWallet(), refreshCards(), Number(state.selectedGameId) === purchasedId ? openLiveGame(purchasedId, {announce:false}) : Promise.resolve()]);
+  await Promise.allSettled([refreshWallet(), refreshCards(), stillSelected() ? openLiveGame(purchasedId, {announce:false}) : Promise.resolve()]);
+  if (!stillSelected() || isTerminalLiveStatus(liveStatus(state.gameSnapshots.get(purchasedId)))) return;
   purchasedGameId = purchasedId;
   getEl("purchaseCompleteText").textContent = `خرید ثبت شد · بازی ${gameDisplayRef(purchasedId)} · شماره خرید ${res.purchase_id}`;
   renderGameJourney();
@@ -5607,7 +5712,7 @@ async function buySelectedGame() {
   } finally {
     purchaseInFlight = false;
     const snapshot = state.gameSnapshots.get(Number(state.selectedGameId));
-    getEl("buyCardsBtn").disabled = String(snapshot?.game?.status || snapshot?.state?.status || "").toUpperCase() !== "LOBBY";
+    getEl("buyCardsBtn").disabled = liveStatus(snapshot) !== "LOBBY";
   }
 }
 
@@ -10760,7 +10865,7 @@ async function boot() {
   bind("notificationCloseBtn", "click", closeNotificationCenter);
   bind("notificationMarkAllBtn", "click", markAllNotificationsRead);
   bind("notificationRefreshBtn", "click", () => refreshNotifications({ silent: false }).catch((e) => showToast(localizeApiError(e?.message || e), "error")));
-  bind("refreshGamesBtn", "click", () => runManualRefresh("refreshGamesBtn", () => refreshGames()).catch(() => {}));
+  bind("refreshGamesBtn", "click", () => runManualRefresh("refreshGamesBtn", () => refreshGames({ manual: true })).catch(() => {}));
   bind("refreshCardsBtn", "click", () => runManualRefresh("refreshCardsBtn", () => refreshCards({ silent: false })).catch(() => {}));
   bind("refreshWalletBtn", "click", () => runManualRefresh("refreshWalletBtn", () => refreshWallet()).catch(() => {}));
   bind("refreshRecentResults", "click", () => refreshRecentResults());
