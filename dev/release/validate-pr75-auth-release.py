@@ -140,7 +140,8 @@ def compose_contract(role, path, empty_env, image, candidate, override):
     require(effective_command(replacement, image["Config"]) == command, f"{role}: replacement command mismatch")
     replacement["image"] = settings["image"]
     require(resolved == original, f"{role}: effective Compose drift beyond image")
-    return mount
+    runtime_user = str(settings.get("user") or image["Config"].get("User") or "")
+    return mount, runtime_user
 
 
 def build(role, ref, original, scratch):
@@ -162,7 +163,7 @@ def build(role, ref, original, scratch):
         target = overlay / module
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(run("git", "show", f"{ref}:backend/{module}"))
-    copies = "\n".join(f"COPY {module} /app/{module}" for module in MODULES)
+    copies = "\n".join(f"COPY --chmod=0644 {module} /app/{module}" for module in MODULES)
     (overlay / "Dockerfile").write_text(f"FROM {base}\n{copies}\n", encoding="utf-8")
     tag = f"dabarna-backend:pr75-auth-{role}-{ref[:12]}"
     docker("build", "--pull=false", "--network=none", "-t", tag, str(overlay))
@@ -185,21 +186,44 @@ def wait_for(*command, seconds=25):
     raise RuntimeError("isolated service did not become ready")
 
 
-def stage(role, old_id, candidate, mount, scratch):
+def stage(role, old_id, candidate, mount, runtime_user, scratch):
     _, _, command = ROLES[role]
     arguments = [arg for key, value in ENV.items() for arg in ("-e", f"{key}={value}")]
-    probe_script = Path(__file__).with_name("pr75_auth_probe.py")
+    user_args = ["--user", runtime_user] if runtime_user else []
+    # The source checkout is intentionally root-private. Bind only a public
+    # read-only copy of the offline probe into the isolated container.
+    probe_script = scratch / "pr75_auth_probe.py"
+    probe_script.write_bytes(Path(__file__).with_name("pr75_auth_probe.py").read_bytes())
+    probe_script.chmod(0o444)
+    identity = docker("run", "--rm", "--pull=never", "--network=none",
+                      *LIMITS, *user_args, "--entrypoint", "python", candidate,
+                      "-c", "import os; print(os.getuid(), os.getgid())").decode().split()
+    uid, gid = map(int, identity)
+    if role == "player":
+        require(uid != 0, "Player staging must use the non-root production identity")
+    permission_probe = """import os, stat
+for name in ('/app/app/core/mini_security.py', '/app/app/utils/tg_webapp.py'):
+    assert stat.S_IMODE(os.stat(name).st_mode) == 0o644, name
+    with open(name, 'rb') as f:
+        assert f.read(), name
+print('AUTH_FILE_PERMISSIONS=PASS')
+"""
+    print(docker("run", "--rm", "--pull=never", "--network=none",
+                 *LIMITS, *user_args, "--entrypoint", "python", candidate,
+                 "-c", permission_probe).decode().strip())
+    print(f"{role}: staging UID={uid} GID={gid}", flush=True)
     old, new = (
         json.loads(docker("run", "--rm", "--pull=never", "--network=none",
-                          *LIMITS, "--entrypoint", "python", image, "-c", HASH_ASSETS))
+                          *LIMITS, *user_args, "--entrypoint", "python", image, "-c", HASH_ASSETS))
         for image in (old_id, candidate)
     )
     require(bool(old) and old == new, f"{role}: Mini static asset drift")
     database = scratch / "database"
     database.mkdir()
-    database.chmod(0o777)  # Only the disposable container can reach this private scratch directory's bind.
+    os.chown(database, uid, gid)
+    database.chmod(0o700)
     binds = ["--mount", f"type=bind,source={database},target=/fixture"]
-    docker("run", "--rm", "--pull=never", "--network=none", *LIMITS, *binds, *arguments,
+    docker("run", "--rm", "--pull=never", "--network=none", *LIMITS, *user_args, *binds, *arguments,
            "--entrypoint", "python", candidate, "-c", SEED)
     stage_bind = []
     if mount:
@@ -218,7 +242,7 @@ def stage(role, old_id, candidate, mount, scratch):
         require(wait_for("exec", redis, "redis-cli", "ping").strip() == b"PONG", "Redis readiness failed")
         require(b"v=7.4.7 " in docker("exec", redis, "redis-server", "--version"), "Redis version mismatch")
 
-        cid = docker("create", "--pull=never", "--network", network, *LIMITS, *binds, *stage_bind, *arguments,
+        cid = docker("create", "--pull=never", "--network", network, *LIMITS, *user_args, *binds, *stage_bind, *arguments,
                      "--init", "--stop-timeout", "120", "--entrypoint", command[0], candidate,
                      *command[1:]).decode().strip()
         clean.callback(docker, "rm", "-f", "-v", cid)
@@ -246,7 +270,10 @@ def main():
     parser.add_argument("--player-compose", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--build-only", action="store_true")
+    parser.add_argument("--repair-player-from", type=Path,
+                        help="reuse the previously validated Core; rebuild and stage only Player")
     args = parser.parse_args()
+    require(not (args.repair_player_from and args.build_only), "Player repair requires full isolated staging")
     require(args.ref == run("git", "rev-parse", "HEAD").decode().strip(), "checkout is not at pinned ref")
     run("git", "diff-index", "--quiet", "HEAD", "--")
     run("git", "merge-base", "--is-ancestor", PR75, args.ref)
@@ -258,16 +285,41 @@ def main():
     os.umask(0o077)
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
     manifest = {"ref": args.ref, "images": {}}
-    for role, original in originals.items():
+    roles = tuple(originals)
+    if args.repair_player_from:
+        previous = json.loads(args.repair_player_from.read_text())
+        previous_ref = "99e817210fa08ad1018ed554d094384df4c1ddf8"
+        core = {"tag":"dabarna-backend:pr75-auth-core-99e817210fa0",
+                "id":"sha256:ee69dc2ebe14d461b3c16a8d66b69ed1dae7958c7b7a2d7a5dffddd3153b5889",
+                "base_id":ROLES["core"][1]}
+        require(previous.get("ref")==previous_ref and previous.get("staging_passed") is True
+                and previous["images"]["core"]==core, "unexpected prior staging manifest")
+        require(inspect_image(core["tag"])["Id"]==core["id"], "prior Core image changed")
+        for role, name in (("core","davarna-backend"), ("player","davarna-player-ui-pr70")):
+            live=json.loads(docker("inspect",name))[0]
+            require(live["Image"]==ROLES[role][1] and live["State"]["Running"]
+                    and live["State"].get("Health",{}).get("Status")=="healthy",
+                    f"{role}: live rollback baseline changed")
+        for module in MODULES:
+            require(run("git","show",f"{previous_ref}:backend/{module}") ==
+                    run("git","show",f"{args.ref}:backend/{module}"), "auth source differs from approved PR75")
+        manifest["images"]["core"]=core
+        roles=("player",)
+        print("CORE_PREVIOUS_STAGING_RETAINED=YES",flush=True)
+    for role in roles:
+        original=originals[role]
         with tempfile.TemporaryDirectory(prefix=f"davarna-pr75-{role}-") as directory:
             scratch = Path(directory)
             empty_env = scratch / "empty.env"
             empty_env.touch()
             tag, candidate = build(role, args.ref, original, scratch)
-            mount = compose_contract(role, getattr(args, f"{role}_compose").resolve(), empty_env, original, tag,
-                                     args.output / f"{role}-image-override.json")
+            mount, runtime_user = compose_contract(role, getattr(args, f"{role}_compose").resolve(), empty_env, original, tag,
+                                                   args.output / f"{role}-image-override.json")
+            if args.repair_player_from:
+                live = json.loads(docker("inspect","davarna-player-ui-pr70"))[0]
+                require(runtime_user == str(live["Config"].get("User") or ""), "Player Compose user differs from live")
             if not args.build_only:
-                stage(role, original["Id"], candidate, mount, scratch)
+                stage(role, original["Id"], candidate, mount, runtime_user, scratch)
             manifest["images"][role] = {"tag": tag, "id": candidate, "base_id": original["Id"]}
     manifest["staging_passed"] = not args.build_only
     (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
