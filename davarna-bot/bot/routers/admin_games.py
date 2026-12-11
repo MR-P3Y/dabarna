@@ -22,6 +22,7 @@ from bot.keyboards.admin_games import (
     admin_game_item_kb,
     admin_live_kb,
     admin_autopilot_kb,
+    admin_autopilot_speed_kb,
     admin_games_list_kb,
     admin_monitor_kb,
     admin_winners_archive_kb,
@@ -997,7 +998,7 @@ async def admin_games_autopilot(cq: CallbackQuery, api: ApiClient, is_admin: boo
             cq.message,
             panel("🤖 اتوماسیون بازی‌ها", "\n".join(lines).strip()),
             parse_mode="HTML",
-            reply_markup=admin_autopilot_kb(),
+            reply_markup=admin_autopilot_kb(items),
         )
     except ApiError as e:
         await safe_edit_or_send(
@@ -1007,6 +1008,38 @@ async def admin_games_autopilot(cq: CallbackQuery, api: ApiClient, is_admin: boo
             reply_markup=admin_autopilot_kb(),
         )
     await cq.answer()
+
+
+@router.callback_query(F.data.startswith("admin:games:autospeed:"))
+async def admin_autopilot_draw_speed(cq: CallbackQuery, api: ApiClient, is_game_admin: bool = False):
+    if not require_admin(is_game_admin):
+        await cq.answer("اجازه دسترسی نداری.", show_alert=True)
+        return
+    _, _, _, level, *selection = (cq.data or "").split(":")
+    if level not in {"LOW", "MEDIUM", "HIGH"} or len(selection) > 1:
+        await cq.answer("سطح بازی نامعتبر است.", show_alert=True)
+        return
+    try:
+        config = await api.admin_get_autopilot_config()
+        item = next((row for row in config.get("items", []) if row.get("level") == level), {})
+        intervals = item.get("allowed_draw_intervals") or []
+        seconds = parse_positive_int(selection[0]) if selection else None
+        if selection:
+            if seconds not in intervals:
+                await cq.answer("فاصله اعلام اعداد نامعتبر است.", show_alert=True)
+                return
+            result = await api.admin_set_autopilot_draw_interval(level, seconds)
+            item = result["item"]
+        await safe_edit_or_send(
+            cq.message,
+            panel("⏱ سرعت شماره‌خوان", "فاصله اعلام عدد را برای بازی‌های بعدی این سطح انتخاب کنید."),
+            parse_mode="HTML",
+            reply_markup=admin_autopilot_speed_kb(level, intervals, int(item.get("draw_interval_seconds") or 0)),
+        )
+    except ApiError as exc:
+        await cq.answer(str(exc.detail)[:180], show_alert=True)
+        return
+    await cq.answer("سرعت ذخیره شد." if selection else None)
 
 @router.callback_query(F.data == "admin:games")
 async def admin_games_home(cq: CallbackQuery, state: FSMContext, api: ApiClient, is_admin: bool = False):

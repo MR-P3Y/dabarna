@@ -15,7 +15,7 @@ from app.core.config import (
 from app.models.game import Game
 from app.models.game_autopilot import GameAutopilotConfig
 from app.models.settings import AppSetting
-from app.services.game_auto_draw_service import AUTO_DRAW_INTERVALS, FULL_CARD_DRAW_INTERVALS
+from app.services.game_auto_draw_service import AUTO_DRAW_INTERVALS
 
 
 AUTOPILOT_LEVELS = ("LOW", "MEDIUM", "HIGH")
@@ -201,6 +201,7 @@ class GameAutopilotConfigService:
             "countdown_seconds": int(row.countdown_seconds),
             "repeat_interval_seconds": int(row.repeat_interval_seconds),
             "draw_interval_seconds": int(row.draw_interval_seconds),
+            "allowed_draw_intervals": list(AUTO_DRAW_INTERVALS),
             "cooldown_seconds": int(row.cooldown_seconds),
             "min_unique_players": int(row.min_unique_players),
             "start_requirement": row.start_requirement,
@@ -278,14 +279,13 @@ class GameAutopilotConfigService:
             draw_interval = _positive_int(
                 values["draw_interval_seconds"],
                 "draw_interval_seconds",
-                minimum=2,
+                minimum=1,
                 maximum=15,
             )
-            allowed = FULL_CARD_DRAW_INTERVALS if row.game_rule == 'FULL_CARD' else AUTO_DRAW_INTERVALS
-            if draw_interval not in allowed:
+            if draw_interval not in AUTO_DRAW_INTERVALS:
                 raise HTTPException(
                     status_code=400,
-                    detail="فاصله ۲، ۳ و ۴ ثانیه فقط برای بازی پرکردنی مجاز است.",
+                    detail="فاصله اعلام اعداد نامعتبر است.",
                 )
             row.draw_interval_seconds = draw_interval
 

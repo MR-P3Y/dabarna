@@ -3,6 +3,7 @@ from sqlalchemy import (
     Enum, DECIMAL, JSON, UniqueConstraint, Index
 )
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.dialects.mysql import TIMESTAMP as MySQLTimestamp
 from app.core.db import Base
 
 GameStatus = Enum("LOBBY","RUNNING","ENDED", name="game_status")
@@ -130,9 +131,11 @@ class GameAutoDraw(Base):
     sequence_json: Mapped[list] = mapped_column(JSON, nullable=False)
     sequence_commitment: Mapped[str | None] = mapped_column(String(64), nullable=True)
     cursor: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
-    next_draw_at: Mapped[str | None] = mapped_column(TIMESTAMP, nullable=True, index=True)
+    next_draw_at: Mapped[str | None] = mapped_column(
+        TIMESTAMP().with_variant(MySQLTimestamp(fsp=6), "mysql"), nullable=True, index=True)
     started_by: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
-    started_at: Mapped[str | None] = mapped_column(TIMESTAMP, nullable=True)
+    started_at: Mapped[str | None] = mapped_column(
+        TIMESTAMP().with_variant(MySQLTimestamp(fsp=6), "mysql"), nullable=True)
     paused_at: Mapped[str | None] = mapped_column(TIMESTAMP, nullable=True)
     stopped_at: Mapped[str | None] = mapped_column(TIMESTAMP, nullable=True)
     created_at: Mapped[str] = mapped_column(

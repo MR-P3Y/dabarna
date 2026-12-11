@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.admin_guard import AdminIdentity, AdminScope, get_admin_identity
@@ -18,7 +18,7 @@ router = APIRouter(prefix="/bot/admin/games", tags=["bot-game-draw-mode"])
 
 class BotDrawModeIn(BaseModel):
     draw_mode: str
-    interval_seconds: int | None = None
+    interval_seconds: int | None = Field(default=None, strict=True)
 
 
 def _max_number(db: Session) -> int:

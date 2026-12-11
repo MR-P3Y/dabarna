@@ -35,14 +35,14 @@ class GameAutoDrawServiceTests(unittest.TestCase):
         game_for_update.return_value = SimpleNamespace(
             admin_user_id=2,
             draw_mode="AUTO",
-            draw_interval_seconds=1,
+            draw_interval_seconds=11,
         )
         with self.assertRaises(HTTPException) as ctx:
             GameAutoDrawService.start(
                 Mock(),
                 game_id=1,
                 admin_user_id=2,
-                interval_seconds=1,
+                interval_seconds=11,
                 max_number=90,
             )
         self.assertEqual(ctx.exception.status_code, 400)

@@ -5,6 +5,7 @@ from app.services.crypto_history_review import review_destination_history
 from app.services.crypto_retired_destinations import retain_retired_destination, retired_destination
 from app.services.crypto_destination_state import (rotation_enabled, disposable_rotation_enabled, production_rotation_enabled, rotate_locked, lock_destination_state, seed_destination_state, state_key)
 from app.services.crypto_chain_service import CryptoChainService
+from app.utils.card_render import read_card_cells
 from app.utils.messages import stored_rule, RULE_LINES, RULE_ERROR
 
 import asyncio
@@ -115,7 +116,7 @@ from app.schemas.crypto import (
 from app.services.finance_service import FinanceService
 from app.services.game_event_service import GameEventService
 from app.services.game_service import GameService
-from app.services.game_auto_draw_service import FULL_CARD_DRAW_INTERVALS, GameAutoDrawService
+from app.services.game_auto_draw_service import AUTO_DRAW_INTERVALS, GameAutoDrawService
 from app.services.game_automation_timeline import automation_timeline
 from app.services.game_draw_mode_service import GameDrawModeService
 from app.services.game_autopilot_config_service import GameAutopilotConfigService
@@ -502,16 +503,11 @@ def _safe_user_count(values: Any) -> int:
 
 
 def _numbers_from_json(raw: Any) -> list[int]:
-    if isinstance(raw, list):
-        return [int(x) for x in raw]
-    if isinstance(raw, str):
-        try:
-            loaded = json.loads(raw)
-            if isinstance(loaded, list):
-                return [int(x) for x in loaded]
-        except Exception:
-            return []
-    return []
+    try:
+        values = json.loads(raw) if isinstance(raw, str) else raw
+        return [int(x) for x in values] if isinstance(values, list) else []
+    except (TypeError, ValueError, OverflowError):
+        return []
 
 def _card_call_progress(numbers: list[int], called_set: set[int]) -> tuple[int, int, int, int]:
     """Return (valid_count, called_count, missing_count, percentage).
@@ -618,11 +614,11 @@ class MiniAdminCallIn(BaseModel):
 
 class MiniAdminDrawModeIn(BaseModel):
     draw_mode: str
-    interval_seconds: int | None = None
+    interval_seconds: int | None = Field(default=None, strict=True)
 
 
 class MiniAdminAutoDrawStartIn(BaseModel):
-    interval_seconds: int = Field(default=10)
+    interval_seconds: int = Field(default=10, strict=True)
 
 
 class MiniAutopilotMaintenanceIn(BaseModel):
@@ -639,7 +635,7 @@ class MiniAutopilotConfigUpdateIn(BaseModel):
     announce_before_seconds: int | None = None
     countdown_seconds: int | None = None
     repeat_interval_seconds: int | None = None
-    draw_interval_seconds: int | None = None
+    draw_interval_seconds: int | None = Field(default=None, strict=True)
     cooldown_seconds: int | None = None
     min_unique_players: int | None = Field(default=None, strict=True)
     start_requirement: str | None = None
@@ -1988,7 +1984,9 @@ def list_my_cards(
                 game_id=int(card.game_id),
                 card_id=int(card.id),
                 fingerprint=str(card.fingerprint),
-                numbers=_numbers_from_json(card.numbers_json),
+                card_layout_version=game.card_layout_version,
+                numbers=read_card_cells(card.numbers_json, card_id=card.id, fingerprint=card.fingerprint,
+                                        layout=game.card_layout_version),
                 game_status=str(game.status),
                 card_price=int(game.card_price),
                 created_at=str(card.created_at) if card.created_at else None,
@@ -2018,7 +2016,7 @@ def game_snapshot(
     # must include the full 1..90 draw history, not only the last 50 calls.
     state = GameService.get_state(db, game_id=int(game_id), last_n=90)
     live_link_url, live_link_updated_at = _read_game_live_link(db, game_id=int(game_id))
-    cards = GameService.get_user_cards(db, game_id=int(game_id), user_id=int(user_id))
+    cards = GameService.get_user_cards(db, game_id=int(game_id), user_id=int(user_id), layout=game.card_layout_version)
     my_cards = [
         MiniCardOut(
             display_serial=c.get("display_serial"),
@@ -4580,8 +4578,8 @@ def mini_admin_auto_draw_start(
     db: Session = Depends(get_db),
 ):
     _mini_require_game_manage_access(db, int(game_id), ident)
-    if int(payload.interval_seconds) not in FULL_CARD_DRAW_INTERVALS:
-        raise HTTPException(status_code=400, detail="فاصله اعلام نامعتبر است؛ ۲ تا ۴ ثانیه فقط برای پرکردنی مجاز است.")
+    if int(payload.interval_seconds) not in AUTO_DRAW_INTERVALS:
+        raise HTTPException(status_code=400, detail="فاصله اعلام اعداد نامعتبر است.")
     max_number = int(GameService._get_setting(db, GameService.KEY_MAX_NUMBER, 90))
     state = GameAutoDrawService.start(
         db,
@@ -4827,7 +4825,8 @@ def mini_admin_get_game_card(
         "display_code": game.display_code, "display_serial": card.display_serial,
         "card_id": int(card.id),
         "fingerprint": str(card.fingerprint),
-        "numbers": _numbers_from_json(card.numbers_json),
+        "numbers": read_card_cells(card.numbers_json, card_id=card.id, fingerprint=card.fingerprint,
+                                   layout=game.card_layout_version),
         "created_at": str(card.created_at) if card.created_at else None,
         "user": {
             "user_id": int(user.id),

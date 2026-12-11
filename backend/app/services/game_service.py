@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
-from app.utils.card_render import render_card_text
+from app.utils.card_render import read_card_cells, render_card_text
 from app.core.redis_client import RedisLock, idem_get, idem_set
 from app.core import config as cfg
 from app.models.game import Game, GameAutoDraw, GameCalledNumber, GameCard, GamePurchase
@@ -1406,18 +1406,18 @@ class GameService:
         return
 
     @staticmethod
-    def get_user_cards(db: Session, game_id: int, user_id: int) -> list[dict]:
+    def get_user_cards(db: Session, game_id: int, user_id: int, *, layout: int | None = None) -> list[dict]:
         rows = db.execute(
             select(GameCard)
             .where(GameCard.game_id == game_id, GameCard.user_id == user_id)
             .order_by(GameCard.id.asc())
         ).scalars().all()
+        if rows and layout is None:
+            layout = db.scalar(select(Game.card_layout_version).where(Game.id == game_id))
 
         out: list[dict] = []
         for c in rows:
-            nums = c.numbers_json
-            if isinstance(nums, str):
-                nums = json.loads(nums)
+            nums = read_card_cells(c.numbers_json, card_id=c.id, fingerprint=c.fingerprint, layout=layout)
             out.append(
                 {
                     "card_id": int(c.id),
@@ -1524,9 +1524,8 @@ class GameService:
 
         out_cards = []
         for c in cards_rows:
-            nums = c.numbers_json
-            if isinstance(nums, str):
-                nums = json.loads(nums)
+            nums = read_card_cells(c.numbers_json, card_id=c.id, fingerprint=c.fingerprint,
+                                   layout=g.card_layout_version)
             out_cards.append(
                 {
                     "card_id": int(c.id),

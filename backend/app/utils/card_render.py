@@ -1,10 +1,31 @@
 from __future__ import annotations
 
+import json
+import logging
 from typing import Iterable
 
 
+from app.utils.bingo import card_fingerprint
 from app.utils.bingo_v2 import is_valid_tambola_card
 from app.utils.messages import RULE_ERROR, RULE_LINES, stored_rule
+
+log = logging.getLogger(__name__)
+
+
+def read_card_cells(raw, *, card_id: int, fingerprint: str, layout: int | None) -> list[int]:
+    """Read display cells without changing the order or repairing stored data."""
+    try:
+        cells = json.loads(raw) if isinstance(raw, str) else raw
+        if not isinstance(cells, list):
+            raise ValueError
+        if layout == 2 or len(cells) == 27:
+            if not is_valid_tambola_card(cells) or card_fingerprint(cells) != fingerprint:
+                raise ValueError
+            return cells
+        return [int(value) for value in cells]
+    except (TypeError, ValueError, OverflowError):
+        log.error("invalid stored card layout card_id=%s", card_id)
+        return []
 
 
 def render_card_text(numbers: list[int], called: Iterable[int], game_rule: str, layout: int) -> str:
