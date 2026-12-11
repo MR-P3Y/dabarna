@@ -5,13 +5,21 @@ import logging
 import hashlib
 from datetime import datetime, timedelta, timezone
 
+from redis.exceptions import ConnectionError, TimeoutError as RedisTimeoutError
 from sqlalchemy import func, select
 
 from app.core import config as cfg
 from app.core.db import SessionLocal
 from app.core.redis_client import RedisLock
+from app.core.worker_shutdown import (
+    WorkerShutdown,
+    expected_lock_disconnect,
+    release_worker_lock,
+    shutdown_requested,
+    wait_for_completion,
+)
 from app.models.crypto import CryptoDepositRequest
-from app.services.crypto_chain_service import CryptoChainService
+from app.services.crypto_chain_service import CryptoChainService, CryptoScanInterrupted
 from app.services.crypto_deposit_service import CryptoDepositService, OPEN_STATUSES
 from app.services.crypto_destination_state import rotation_enabled
 from app.services.crypto_scan_observation import record_scan_observation
@@ -29,8 +37,10 @@ def _utcnow() -> datetime:
 
 class CryptoDepositWorker:
     @staticmethod
-    def run_once() -> dict[str, int]:
+    def run_once(shutdown: WorkerShutdown | None = None) -> dict[str, int]:
         stats = {"transfers": 0, "matched": 0, "credited": 0, "review": 0, "expired": 0, "late_review": 0}
+        if shutdown_requested(shutdown):
+            return stats
         lock = RedisLock(
             "davarna:crypto-deposit-worker",
             ttl_ms=max(30_000, int(cfg.CRYPTO_CONFIRM_INTERVAL_SEC) * 3_000),
@@ -39,30 +49,41 @@ class CryptoDepositWorker:
         lock_available = True
         try:
             lock_owned = lock.acquire()
-        except Exception as exc:
+        except (ConnectionError, RedisTimeoutError) as exc:
+            if expected_lock_disconnect(exc, shutdown):
+                log.info("crypto worker: Redis disconnected during shutdown (lock acquisition)")
+                return stats
+            if type(exc) not in (ConnectionError, RedisTimeoutError):
+                raise
             lock_available = False
-            log.warning("crypto worker lock unavailable; relying on database idempotency: %s", exc)
+            log.exception("crypto worker lock unavailable; relying on database idempotency")
         if lock_available and not lock_owned:
             return stats
 
         try:
-            return CryptoDepositWorker._process_cycle(stats)
+            if shutdown_requested(shutdown):
+                return stats
+            return CryptoDepositWorker._process_cycle(stats, shutdown=shutdown)
         finally:
             if lock_owned:
-                try:
-                    lock.release()
-                except Exception:
-                    log.warning("crypto worker lock release failed", exc_info=True)
+                release_worker_lock(lock, shutdown, log, "crypto worker")
 
     @staticmethod
-    def _process_cycle(stats: dict[str, int]) -> dict[str, int]:
+    def _process_cycle(
+        stats: dict[str, int], *, shutdown: WorkerShutdown | None = None,
+    ) -> dict[str, int]:
+        cancellation = {"should_stop": shutdown.is_set} if shutdown is not None else {}
         for network in ("TRON", "TON"):
+            if shutdown_requested(shutdown):
+                return stats
             # Invoice destinations are immutable snapshots. A wallet rotation must
             # keep monitoring every outstanding invoice destination, not just env.
             destinations = CryptoDepositWorker._network_open_destinations(network)
             if not destinations:
                 continue
             for address in destinations:
+                if shutdown_requested(shutdown):
+                    return stats
                 retired = None
                 if rotation_enabled():
                     with SessionLocal() as db:
@@ -74,8 +95,11 @@ class CryptoDepositWorker:
                 try:
                     transfers = CryptoChainService.list_incoming(
                         network=network, since=since, destination_address=address,
+                        **cancellation,
                         **({'until':_utcnow().replace(microsecond=0),'strict':True} if retired else {}),
                     )
+                except CryptoScanInterrupted:
+                    return stats
                 except Exception as exc:
                     log.warning("crypto chain scan failed: network=%s address_hash=%s error_type=%s",
                                 network, hashlib.sha256(address.encode()).hexdigest()[:12], type(exc).__name__)
@@ -86,6 +110,10 @@ class CryptoDepositWorker:
                 stats["transfers"] += len(transfers)
                 processing_complete = True
                 for transfer in transfers:
+                    if shutdown_requested(shutdown):
+                        # The next cycle must revisit this address. An incomplete
+                        # set of transfers cannot advance scan coverage.
+                        return stats
                     with SessionLocal() as db:
                         try:
                             if retired:
@@ -124,6 +152,8 @@ class CryptoDepositWorker:
                     historical_gap=historical_gap, transfer_count=len(transfers),
                 )
 
+        if shutdown_requested(shutdown):
+            return stats
         with SessionLocal() as db:
             try:
                 stats["expired"] = CryptoDepositService.expire_due(db)
@@ -225,11 +255,12 @@ class CryptoDepositWorker:
         return floor
 
 
-async def run_crypto_worker_forever(stop_event: asyncio.Event) -> None:
+async def run_crypto_worker_forever(stop_event: WorkerShutdown) -> None:
     interval = max(10, int(cfg.CRYPTO_CONFIRM_INTERVAL_SEC))
     while not stop_event.is_set():
         try:
-            stats = await asyncio.to_thread(CryptoDepositWorker.run_once)
+            cycle = asyncio.create_task(asyncio.to_thread(CryptoDepositWorker.run_once, stop_event))
+            stats = await wait_for_completion(cycle)
             if stats["matched"] or stats["expired"]:
                 log.info("crypto worker cycle: %s", stats)
         except Exception:

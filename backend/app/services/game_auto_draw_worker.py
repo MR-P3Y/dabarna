@@ -8,6 +8,13 @@ from sqlalchemy import select, text
 
 from app.core.db import SessionLocal
 from app.core.redis_client import RedisLock
+from app.core.worker_shutdown import (
+    WorkerShutdown,
+    expected_lock_disconnect,
+    release_worker_lock,
+    shutdown_requested,
+    wait_for_completion,
+)
 from app.models.game import Game, GameAutoDraw, GameCalledNumber
 from app.services.game_draw_mode_service import sequence_commitment
 from app.services.game_event_service import GameEventService
@@ -23,17 +30,24 @@ def _utcnow_naive() -> datetime:
 
 class GameAutoDrawWorker:
     @staticmethod
-    def run_once() -> dict[str, int]:
+    def run_once(shutdown: WorkerShutdown | None = None) -> dict[str, int]:
         stats = {"due": 0, "drawn": 0, "stopped": 0, "failed": 0}
+        if shutdown_requested(shutdown):
+            return stats
         lock = RedisLock("davarna:game-auto-draw-worker", ttl_ms=8_000)
         try:
             if not lock.acquire():
                 return stats
-        except Exception:
-            log.warning("auto draw worker lock unavailable; cycle skipped", exc_info=True)
+        except Exception as exc:
+            if expected_lock_disconnect(exc, shutdown):
+                log.info("auto draw worker: Redis disconnected during shutdown (lock acquisition)")
+                return stats
+            log.exception("auto draw worker lock unavailable; cycle skipped")
             return stats
 
         try:
+            if shutdown_requested(shutdown):
+                return stats
             with SessionLocal() as db:
                 due_ids = db.execute(
                     select(GameAutoDraw.game_id).where(
@@ -44,6 +58,8 @@ class GameAutoDrawWorker:
                 ).scalars().all()
             stats["due"] = len(due_ids)
             for game_id in due_ids:
+                if shutdown_requested(shutdown):
+                    break
                 try:
                     if GameAutoDrawWorker._draw_game(int(game_id)):
                         stats["drawn"] += 1
@@ -54,10 +70,7 @@ class GameAutoDrawWorker:
                     log.exception("automatic number draw failed: game_id=%s", game_id)
             return stats
         finally:
-            try:
-                lock.release()
-            except Exception:
-                log.warning("auto draw worker lock release failed", exc_info=True)
+            release_worker_lock(lock, shutdown, log, "auto draw worker")
 
     @staticmethod
     def _draw_game(game_id: int) -> bool:
@@ -188,10 +201,11 @@ class GameAutoDrawWorker:
                 raise
 
 
-async def run_game_auto_draw_worker_forever(stop_event: asyncio.Event) -> None:
+async def run_game_auto_draw_worker_forever(stop_event: WorkerShutdown) -> None:
     while not stop_event.is_set():
         try:
-            stats = await asyncio.to_thread(GameAutoDrawWorker.run_once)
+            cycle = asyncio.create_task(asyncio.to_thread(GameAutoDrawWorker.run_once, stop_event))
+            stats = await wait_for_completion(cycle)
             if stats["drawn"] or stats["failed"]:
                 log.info("game auto draw worker cycle: %s", stats)
         except Exception:

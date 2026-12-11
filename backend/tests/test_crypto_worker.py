@@ -3,6 +3,8 @@ from __future__ import annotations
 import unittest
 from unittest.mock import Mock, patch
 
+from redis.exceptions import ConnectionError
+
 from app.services.crypto_worker import CryptoDepositWorker
 
 
@@ -20,7 +22,7 @@ class CryptoWorkerLockTests(unittest.TestCase):
 
     @patch("app.services.crypto_worker.RedisLock")
     def test_redis_failure_runs_cycle_without_release(self, lock_cls: Mock) -> None:
-        lock_cls.return_value.acquire.side_effect = RuntimeError("redis unavailable")
+        lock_cls.return_value.acquire.side_effect = ConnectionError("redis unavailable")
         expected = {
             "transfers": 1,
             "matched": 1,
