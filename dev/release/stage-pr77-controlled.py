@@ -66,10 +66,29 @@ def image_path(source):
     return "/app/" + source.split("/", 1)[1]
 
 
-def merge(ref, source, deployed, work):
+def merge(ref, source, deployed, work, *, role=None):
     deployed = deployed.replace(b"\r\n", b"\n")
     ancestor = git_file(BASE, source)
     updated = git_file(ref, source)
+    # Player has the reviewed pre-maintenance, pre-card-threshold service.
+    # Preserve that split-runtime baseline; apply only the exact PR77 delta.
+    if role == "player" and source == "backend/app/services/game_autopilot_config_service.py":
+        legacy = git_file("d8b38ba65142cb0ffe5b09eb93a580bed3081791", source)
+        if deployed == legacy:
+            edits = (
+                ("from app.services.game_auto_draw_service import AUTO_DRAW_INTERVALS, FULL_CARD_DRAW_INTERVALS\n", "from app.services.game_auto_draw_service import AUTO_DRAW_INTERVALS\n"),
+                ("            \"draw_interval_seconds\": int(row.draw_interval_seconds),\n", "            \"draw_interval_seconds\": int(row.draw_interval_seconds),\n            \"allowed_draw_intervals\": list(AUTO_DRAW_INTERVALS),\n"),
+                ("        if \"draw_interval_seconds\" in values and values[\"draw_interval_seconds\"] is not None:\n            draw_interval = _positive_int(\n                values[\"draw_interval_seconds\"],\n                \"draw_interval_seconds\",\n                minimum=2,\n                maximum=15,\n            )\n            allowed = FULL_CARD_DRAW_INTERVALS if row.game_rule == 'FULL_CARD' else AUTO_DRAW_INTERVALS\n            if draw_interval not in allowed:\n                raise HTTPException(\n                    status_code=400,\n                    detail=\"فاصله ۲، ۳ و ۴ ثانیه فقط برای بازی پرکردنی مجاز است.\",\n                )\n            row.draw_interval_seconds = draw_interval\n", "        if \"draw_interval_seconds\" in values and values[\"draw_interval_seconds\"] is not None:\n            draw_interval = _positive_int(\n                values[\"draw_interval_seconds\"],\n                \"draw_interval_seconds\",\n                minimum=1,\n                maximum=15,\n            )\n            if draw_interval not in AUTO_DRAW_INTERVALS:\n                raise HTTPException(\n                    status_code=400,\n                    detail=\"فاصله اعلام اعداد نامعتبر است.\",\n                )\n            row.draw_interval_seconds = draw_interval\n"),
+            )
+            def apply_draw_delta(data):
+                for old, new in edits:
+                    old, new = old.encode("utf-8"), new.encode("utf-8")
+                    require(data.count(old) == 1, "reviewed Player interval hunk changed")
+                    data = data.replace(old, new, 1)
+                return data
+            require(apply_draw_delta(ancestor) == updated, "PR77 service delta changed since review")
+            print("player: exact historical config baseline verified; applied only PR77 interval delta", flush=True)
+            return apply_draw_delta(deployed)
     for name, value in (("live", deployed), ("ancestor", ancestor), ("updated", updated)):
         (work / name).write_bytes(value)
     result = subprocess.run(["git", "merge-file", "-p", str(work / "live"),
@@ -101,7 +120,7 @@ def build(role, ref, original, scratch):
             else:
                 member = members[str(i)]
                 require(member.isfile() and not member.mode & 0o7000, f"unreviewed base file mode: {source}")
-                payload = merge(ref, source, archive.extractfile(member).read(), scratch)
+                payload = merge(ref, source, archive.extractfile(member).read(), scratch, role=role)
                 owner, mode = f"{member.uid}:{member.gid}", f"{member.mode:04o}"
             (overlay / str(i)).write_bytes(payload)
             target = image_path(source)
