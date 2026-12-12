@@ -39,7 +39,7 @@ GUARD = """
 START TRANSACTION READ ONLY;
 SELECT (SELECT COUNT(*) FROM games WHERE status IN ('LOBBY','RUNNING')),
        (SELECT COUNT(*) FROM game_auto_draws WHERE status='RUNNING'),
-       (SELECT COUNT(*) FROM deposit_requests WHERE status IS NULL OR status NOT IN ('APPROVED','REJECTED')),
+       (SELECT COUNT(*) FROM deposit_requests WHERE status IS NULL OR status NOT IN ('AWAITING_RECEIPT','APPROVED','REJECTED')),
        (SELECT COUNT(*) FROM withdraw_requests WHERE status IS NULL OR status NOT IN ('PAID','REJECTED')),
        (SELECT COUNT(*) FROM crypto_deposit_requests WHERE status IS NULL OR status NOT IN ('EXPIRED','CANCELLED')),
        (SELECT COUNT(*) FROM game_autopilot_configs),
@@ -116,7 +116,8 @@ def guard():
 
 
 def protected_rows():
-    tables = ("users", "wallets", "wallet_txs", "roles", "user_roles", "app_settings", "game_autopilot_configs")
+    tables = ("users", "wallets", "wallet_txs", "roles", "user_roles", "app_settings",
+              "game_autopilot_configs", "deposit_requests")
     rows = sql("CHECKSUM TABLE " + ", ".join(tables) + " EXTENDED")
     require(len(rows) == len(tables) and all(row.split("\t")[-1].isdigit() for row in rows),
             "protected table checksums unavailable")

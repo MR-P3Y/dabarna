@@ -153,3 +153,11 @@ def test_failed_schema_recovery_leaves_all_writers_stopped(host):
     assert not any(kind == "start" for kind, _ in events)
     assert '"phase": "MANUAL_RECOVERY_REQUIRED"' in (release.WORK / "cutover.json").read_text()
     assert not any(containers[role]["State"]["Running"] for role in release.ORDER)
+
+
+def test_receipt_waiting_is_passive_but_review_and_unknown_deposits_block(monkeypatch):
+    clause = next(line for line in release.GUARD.splitlines() if "FROM deposit_requests" in line)
+    assert "status IS NULL OR status NOT IN ('AWAITING_RECEIPT','APPROVED','REJECTED')" in clause
+    monkeypatch.setattr(release, "sql", lambda _: ["0 0 1 0 0 3 1"])
+    with pytest.raises(RuntimeError, match="pending transactions"):
+        release.guard()
