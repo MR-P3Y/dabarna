@@ -192,8 +192,37 @@ def stage(role, image, candidate, hashes, user, scratch):
                 for p in hashes if p.startswith("/app/app/static/mini/")]
         assets = qa.HASH_ASSETS
         qa.HASH_ASSETS = assets.replace("if p.is_file()", f"if p.is_file() and str(p.relative_to(root)) not in {skip!r}")
+        # PR75 Core was approved under its real runtime identity; unlike
+        # the non-root Player, it need not have the same literal file mode.
+        # Compare inherited auth bytes, ownership and mode to the exact
+        # approved base, and read both files under the actual runtime user.
+        auth_metadata = """import hashlib, json, os, stat
+from pathlib import Path
+out = {}
+for name in ('/app/app/core/mini_security.py', '/app/app/utils/tg_webapp.py'):
+    p = Path(name)
+    st = p.stat()
+    data = p.read_bytes()
+    assert data and stat.S_ISREG(st.st_mode), name
+    assert not (stat.S_IMODE(st.st_mode) & 0o7022), name
+    out[name] = [stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid, hashlib.sha256(data).hexdigest()]
+print(json.dumps(out, sort_keys=True))
+"""
+        baseline = json.loads(docker("run", "--rm", "--pull=never", "--network=none",
+                                     "--read-only", *qa.LIMITS, *user_args,
+                                     "--entrypoint", "python", image, "-c", auth_metadata))
+        actual = json.loads(docker("run", "--rm", "--pull=never", "--network=none",
+                                   "--read-only", *qa.LIMITS, *user_args,
+                                   "--entrypoint", "python", candidate, "-c", auth_metadata))
+        require(actual == baseline and len(actual) == 2, f"{role}: inherited auth file contract changed")
+        if role == "player":
+            require(all(item[0] == 0o644 for item in actual.values()), "Player auth file mode drift")
+        print(f"{role}: inherited auth files match exact base (mode, uid, gid, SHA-256)", flush=True)
+        probe = auth_metadata.replace("print(json.dumps(out, sort_keys=True))",
+            "assert out == " + repr(baseline) + ", 'inherited auth contract mismatch'\nprint('AUTH_FILE_PERMISSIONS=PASS')")
         try:
-            qa.stage(role, image, candidate, "/app/player_entry.py" if role == "player" else None, user, scratch)
+            qa.stage(role, image, candidate, "/app/player_entry.py" if role == "player" else None, user, scratch,
+                     auth_permission_probe=probe)
         finally:
             qa.HASH_ASSETS = assets
 
