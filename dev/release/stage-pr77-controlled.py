@@ -49,7 +49,16 @@ def runtime_sources(role, ref):
     if role == "bot":
         return [p for p in paths if p.startswith("davarna-bot/bot/")]
     if role == "player":
-        return [p for p in paths if p.startswith("backend/app/") and not p.endswith("/game_auto_draw_worker.py")]
+        # locales/en.json is the input to build-mini-locales.mjs, not a
+        # shipped runtime asset. app.en.js imports the generated locale-en.mjs.
+        # Keep the source dictionary in Git, preserve the production packaging,
+        # and continue to require every deployed runtime file for the overlay.
+        source_dictionary = STATIC + "locales/en.json"
+        if source_dictionary in paths:
+            print("player: source-only locale dictionary excluded; generated locale module included", flush=True)
+            require(STATIC + "locale-en.mjs" in paths, "generated locale module missing from overlay")
+        return [p for p in paths if p.startswith("backend/app/") and
+                not p.endswith("/game_auto_draw_worker.py") and p != source_dictionary]
     return [p for p in paths if p.startswith("backend/app/") and not p.startswith(STATIC)] + [MIGRATION]
 
 
