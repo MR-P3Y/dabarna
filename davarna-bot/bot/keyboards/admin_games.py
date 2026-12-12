@@ -1,5 +1,5 @@
 from bot.services.game_rules import rule_kind
-from aiogram.types import InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.keyboards.common import back_to_menu_kb
@@ -60,12 +60,27 @@ def admin_games_list_kb(items: list[dict], *, status: str, offset: int, has_next
     return kb.as_markup()
 
 
-def admin_autopilot_kb() -> InlineKeyboardMarkup:
+def admin_autopilot_kb(items=()) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
+    levels = {"LOW": "سطح یک", "MEDIUM": "سطح دو", "HIGH": "سطح سه"}
+    for item in items:
+        level = item.get("level")
+        if level in levels and item.get("allowed_draw_intervals"):
+            kb.button(text=f"⏱ سرعت {levels[level]}", callback_data=f"admin:games:autospeed:{level}")
     kb.button(text="🔄 بازخوانی وضعیت", callback_data="admin:games:autopilot")
     kb.button(text="⬅️ بازگشت به بازی‌ها", callback_data="admin:games")
-    kb.adjust(1, 1)
+    kb.adjust(1)
     kb.attach(InlineKeyboardBuilder.from_markup(back_to_menu_kb()))
+    return kb.as_markup()
+
+
+def admin_autopilot_speed_kb(level: str, intervals: list[int], current: int) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    for seconds in intervals:
+        prefix = "✓ " if seconds == current else ""
+        kb.button(text=f"{prefix}{seconds} ثانیه", callback_data=f"admin:games:autospeed:{level}:{seconds}")
+    kb.adjust(3)
+    kb.row(InlineKeyboardButton(text="⬅️ بازگشت", callback_data="admin:games:autopilot"))
     return kb.as_markup()
 
 def admin_game_create_price_kb(*, status: str, offset: int) -> InlineKeyboardMarkup:

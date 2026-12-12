@@ -11,14 +11,12 @@ from app.models.game import Game, GameAutoDraw
 from app.services.game_event_service import GameEventService
 
 
-AUTO_DRAW_INTERVALS = (5, 8, 10, 15)
-FULL_CARD_DRAW_INTERVALS = (2, 3, 4, 5, 8, 10, 15)
+AUTO_DRAW_INTERVALS = (*range(1, 11), 15)
 AUTO_DRAW_STATUSES = {"ARMED", "RUNNING", "PAUSED", "STOPPED"}
 
 
 def allowed_draw_intervals(game) -> tuple[int, ...]:
-    return (FULL_CARD_DRAW_INTERVALS if getattr(game, 'game_rule', None) == 'FULL_CARD'
-            and getattr(game, 'card_layout_version', None) == 2 else AUTO_DRAW_INTERVALS)
+    return AUTO_DRAW_INTERVALS
 
 
 def _utcnow_naive() -> datetime:

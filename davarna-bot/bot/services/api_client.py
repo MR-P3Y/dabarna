@@ -447,6 +447,12 @@ class ApiClient:
         )
         return data if isinstance(data, dict) else {"items": []}
 
+    async def admin_set_autopilot_draw_interval(self, level: str, seconds: int) -> dict:
+        return await self._request(
+            "PUT", f"/admin/autopilot/config/{level}",
+            json={"draw_interval_seconds": seconds}, headers=self.admin_headers(),
+        )
+
     async def admin_list_games(
         self,
         *,

@@ -22,6 +22,7 @@ from app.services.game_service import GameService
 
 
 log = logging.getLogger(__name__)
+DRAW_POLL_SECONDS = 0.25
 
 
 def _utcnow_naive() -> datetime:
@@ -54,7 +55,7 @@ class GameAutoDrawWorker:
                         GameAutoDraw.status == "RUNNING",
                         GameAutoDraw.next_draw_at.is_not(None),
                         GameAutoDraw.next_draw_at <= _utcnow_naive(),
-                    ).limit(25)
+                    ).order_by(GameAutoDraw.next_draw_at, GameAutoDraw.game_id).limit(25)
                 ).scalars().all()
             stats["due"] = len(due_ids)
             for game_id in due_ids:
@@ -82,7 +83,8 @@ class GameAutoDrawWorker:
                     .where(GameAutoDraw.game_id == int(game_id))
                     .with_for_update()
                 ).scalar_one_or_none()
-                if not control or str(control.status) != "RUNNING":
+                if (not control or str(control.status) != "RUNNING" or control.next_draw_at is None
+                        or control.next_draw_at > _utcnow_naive()):
                     db.rollback()
                     return False
                 game = db.execute(
@@ -211,6 +213,6 @@ async def run_game_auto_draw_worker_forever(stop_event: WorkerShutdown) -> None:
         except Exception:
             log.exception("game auto draw worker cycle failed")
         try:
-            await asyncio.wait_for(stop_event.wait(), timeout=1.0)
+            await asyncio.wait_for(stop_event.wait(), timeout=DRAW_POLL_SECONDS)
         except asyncio.TimeoutError:
             pass

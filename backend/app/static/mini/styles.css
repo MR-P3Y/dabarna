@@ -7657,7 +7657,14 @@ html[data-theme="light"] .admin-game-mode-card.active {
 
 
 /* V2 traditional Tambola 3x9 cards; legacy 4x5 grids keep their styles. */
+.card-layout-error {
+  grid-column: 1 / -1;
+  text-align: center;
+  direction: initial;
+}
+
 .mini-card-grid.v2 {
+  direction: ltr;
   grid-template-columns: repeat(9, minmax(0, 1fr));
   gap: 3px;
 }

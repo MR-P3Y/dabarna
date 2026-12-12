@@ -186,7 +186,7 @@ def wait_for(*command, seconds=25):
     raise RuntimeError("isolated service did not become ready")
 
 
-def stage(role, old_id, candidate, mount, runtime_user, scratch):
+def stage(role, old_id, candidate, mount, runtime_user, scratch, *, auth_permission_probe=None):
     _, _, command = ROLES[role]
     arguments = [arg for key, value in ENV.items() for arg in ("-e", f"{key}={value}")]
     user_args = ["--user", runtime_user] if runtime_user else []
@@ -201,7 +201,7 @@ def stage(role, old_id, candidate, mount, runtime_user, scratch):
     uid, gid = map(int, identity)
     if role == "player":
         require(uid != 0, "Player staging must use the non-root production identity")
-    permission_probe = """import os, stat
+    permission_probe = auth_permission_probe or """import os, stat
 for name in ('/app/app/core/mini_security.py', '/app/app/utils/tg_webapp.py'):
     assert stat.S_IMODE(os.stat(name).st_mode) == 0o644, name
     with open(name, 'rb') as f:

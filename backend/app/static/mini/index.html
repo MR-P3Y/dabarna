@@ -7,7 +7,7 @@
     <script src="./language.js?v=20261124" defer></script>
     <title>مینی‌اپ دبرنای طوفان</title>
     <link rel="stylesheet" href="./tracking.css?v=20261125results" />
-    <link rel="stylesheet" href="./styles.css?v=unified-blue-20261123" />
+    <link rel="stylesheet" href="./styles.css?v=unified-blue-20261123&amp;card-layout=20261211" />
     <link rel="stylesheet" href="./ux-v2.css?v=remaining-ux-v1&amp;automation=20261113&amp;editor=20261114&amp;player=20261125results" />
     <link rel="stylesheet" href="./language.css?v=20261124" />
   </head>
@@ -747,21 +747,29 @@
 
                       <label for="adminAutoDrawInterval">فاصله اعلام</label>
                       <select id="adminAutoDrawInterval" class="admin-draw-native-select">
-                        <option value="2">۲ ثانیه — پرکردنی</option>
-                        <option value="3">۳ ثانیه — پرکردنی</option>
-                        <option value="4">۴ ثانیه — پرکردنی</option>
+                        <option value="1">۱ ثانیه</option>
+                        <option value="2">۲ ثانیه</option>
+                        <option value="3">۳ ثانیه</option>
+                        <option value="4">۴ ثانیه</option>
                         <option value="5">۵ ثانیه</option>
+                        <option value="6">۶ ثانیه</option>
+                        <option value="7">۷ ثانیه</option>
                         <option value="8">۸ ثانیه</option>
+                        <option value="9">۹ ثانیه</option>
                         <option value="10" selected>۱۰ ثانیه</option>
                         <option value="15">۱۵ ثانیه</option>
                       </select>
 
                       <div id="adminAutoDrawIntervalChips" class="admin-draw-interval-grid">
+                        <button type="button" data-admin-auto-interval="1">۱ ثانیه</button>
                         <button type="button" data-admin-auto-interval="2">۲ ثانیه</button>
                         <button type="button" data-admin-auto-interval="3">۳ ثانیه</button>
                         <button type="button" data-admin-auto-interval="4">۴ ثانیه</button>
                         <button type="button" data-admin-auto-interval="5">۵ ثانیه</button>
+                        <button type="button" data-admin-auto-interval="6">۶ ثانیه</button>
+                        <button type="button" data-admin-auto-interval="7">۷ ثانیه</button>
                         <button type="button" data-admin-auto-interval="8">۸ ثانیه</button>
+                        <button type="button" data-admin-auto-interval="9">۹ ثانیه</button>
                         <button type="button" data-admin-auto-interval="10">۱۰ ثانیه</button>
                         <button type="button" data-admin-auto-interval="15">۱۵ ثانیه</button>
                       </div>
@@ -1265,6 +1273,6 @@
     <div id="miniToast" class="mini-toast hidden" role="status" aria-live="polite"></div>
 
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <script src="./app.js?v=remaining-ux-v1&amp;automation=20261113&amp;crypto-history=20261113&amp;editor=20261114&amp;players=1&amp;numbering=1&amp;player=20261125results&amp;autopilot-control=20261209-maintenance&amp;lifecycle=20261211" type="module"></script>
+    <script src="./app.js?v=remaining-ux-v1&amp;automation=20261113&amp;crypto-history=20261113&amp;editor=20261114&amp;players=1&amp;numbering=1&amp;player=20261125results&amp;autopilot-control=20261209-maintenance&amp;lifecycle=20261211&amp;card-intervals=20261211" type="module"></script>
   </body>
 </html>

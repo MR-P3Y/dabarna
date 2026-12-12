@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import ast
+import hashlib
+import json
 import unittest
 from pathlib import Path
 
 from bot.services.card_render import render_number_grid_with_marks
+from bot.keyboards.admin_games import admin_autopilot_speed_kb
 from bot.services.game_rules import card_progress, rule_details, rule_kind, rule_title
 
 
@@ -61,6 +64,22 @@ class BotGameRuleCopyTests(unittest.TestCase):
         result = render_number_grid_with_marks(self.card_old, [1, 20], self.legacy)
         self.assertEqual(len(result.splitlines()), 4)
         self.assertEqual([len(x) for x in result.splitlines()], [19] * 4)
+
+    def test_ordered_fingerprint_rejects_another_valid_layout(self):
+        expected = hashlib.sha256(json.dumps(self.card_v2, separators=(",", ":")).encode()).hexdigest()
+        newer = self.card_v2.copy()
+        newer[3], newer[12], newer[4], newer[13] = 0, 36, 42, 0
+        self.assertEqual(len(render_number_grid_with_marks(self.card_v2, [1], self.line,
+                                                         fingerprint=expected).splitlines()), 3)
+        with self.assertRaisesRegex(ValueError, "قابل تأیید"):
+            render_number_grid_with_marks(newer, [1], self.line, fingerprint=expected)
+
+    def test_autopilot_interval_callbacks_are_level_specific(self):
+        intervals = [*range(1, 11), 15]
+        for level in ("LOW", "MEDIUM", "HIGH"):
+            keyboard = admin_autopilot_speed_kb(level, intervals, 10)
+            callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
+            self.assertEqual(callbacks[:-1], [f"admin:games:autospeed:{level}:{seconds}" for seconds in intervals])
 
     def test_progress_not_confused_with_winner_confirmation(self):
         progress = card_progress(self.card_v2, [1, 36, 12], self.line)

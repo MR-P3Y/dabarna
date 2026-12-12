@@ -69,6 +69,7 @@ class MiniUserCardItemOut(BaseModel):
     game_id: int
     card_id: int
     fingerprint: str
+    card_layout_version: int | None = None
     numbers: list[int]
     game_status: str
     card_price: int

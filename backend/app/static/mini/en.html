@@ -7,7 +7,7 @@
     <script src="./language.js?v=20261124" defer></script>
     <title>Toofan Dabarna Mini App</title>
     <link rel="stylesheet" href="./tracking.css?v=20261125results" />
-    <link rel="stylesheet" href="./styles.css?v=unified-blue-20261123" />
+    <link rel="stylesheet" href="./styles.css?v=unified-blue-20261123&amp;card-layout=20261211" />
     <link rel="stylesheet" href="./ux-v2.css?v=remaining-ux-v1&amp;automation=20261113&amp;editor=20261114&amp;player=20261125results" />
     <link rel="stylesheet" href="./language.css?v=20261124" />
   </head>
@@ -747,21 +747,29 @@
 
                       <label for="adminAutoDrawInterval">Calling interval</label>
                       <select id="adminAutoDrawInterval" class="admin-draw-native-select">
-                        <option value="2">2 seconds — Full card</option>
-                        <option value="3">3 seconds — Full card</option>
-                        <option value="4">4 seconds — Full card</option>
+                        <option value="1">1 second</option>
+                        <option value="2">2 seconds</option>
+                        <option value="3">3 seconds</option>
+                        <option value="4">4 seconds</option>
                         <option value="5">5 seconds</option>
+                        <option value="6">6 seconds</option>
+                        <option value="7">7 seconds</option>
                         <option value="8">8 seconds</option>
+                        <option value="9">9 seconds</option>
                         <option value="10" selected>10 seconds</option>
                         <option value="15">15 seconds</option>
                       </select>
 
                       <div id="adminAutoDrawIntervalChips" class="admin-draw-interval-grid">
+                        <button type="button" data-admin-auto-interval="1">1 second</button>
                         <button type="button" data-admin-auto-interval="2">2 seconds</button>
                         <button type="button" data-admin-auto-interval="3">3 seconds</button>
                         <button type="button" data-admin-auto-interval="4">4 seconds</button>
                         <button type="button" data-admin-auto-interval="5">5 seconds</button>
+                        <button type="button" data-admin-auto-interval="6">6 seconds</button>
+                        <button type="button" data-admin-auto-interval="7">7 seconds</button>
                         <button type="button" data-admin-auto-interval="8">8 seconds</button>
+                        <button type="button" data-admin-auto-interval="9">9 seconds</button>
                         <button type="button" data-admin-auto-interval="10">10 seconds</button>
                         <button type="button" data-admin-auto-interval="15">15 seconds</button>
                       </div>
@@ -1265,6 +1273,6 @@
     <div id="miniToast" class="mini-toast hidden" role="status" aria-live="polite"></div>
 
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <script src="./app.en.js?v=remaining-ux-v1&amp;automation=20261113&amp;crypto-history=20261113&amp;editor=20261114&amp;players=1&amp;numbering=1&amp;player=20261125results&amp;autopilot-control=20261209-maintenance&amp;lifecycle=20261211" type="module"></script>
+    <script src="./app.en.js?v=remaining-ux-v1&amp;automation=20261113&amp;crypto-history=20261113&amp;editor=20261114&amp;players=1&amp;numbering=1&amp;player=20261125results&amp;autopilot-control=20261209-maintenance&amp;lifecycle=20261211&amp;card-intervals=20261211" type="module"></script>
   </body>
 </html>

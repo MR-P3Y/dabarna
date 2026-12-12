@@ -190,18 +190,21 @@ class AutopilotCommissionRbacTests(unittest.TestCase):
                 self.status(path,400,{'countdown_seconds':seconds})
                 self.assertEqual(self.db.commit.call_count,before)
 
-    def test_fast_interval_permission_depends_on_rule(self):
-        for path in ('/admin/autopilot/config/LOW','/mini-api/admin/autopilot/config/LOW'):
-            for rule in ('LINE','FULL_CARD','LEGACY'):
-                self.row.game_rule=rule
-                for seconds in (2,3,4):
-                    with self.subTest(path=path,rule=rule,seconds=seconds):
-                        before=self.db.commit.call_count
-                        self.status(path,200 if rule=='FULL_CARD' else 400,{'draw_interval_seconds':seconds})
-                        if rule=='FULL_CARD':
-                            self.assertEqual(self.row.draw_interval_seconds,seconds)
-                        else:
-                            self.assertEqual(self.db.commit.call_count,before)
+    def test_all_supported_intervals_for_every_level_and_rule(self):
+        for prefix in ("/admin/autopilot/config", "/mini-api/admin/autopilot/config"):
+            for level in ("LOW", "MEDIUM", "HIGH"):
+                self.row.level = level
+                for rule in ("LINE", "FULL_CARD", "LEGACY"):
+                    self.row.game_rule = rule
+                    for seconds in (*range(1, 11), 15):
+                        with self.subTest(prefix=prefix, level=level, rule=rule, seconds=seconds):
+                            self.status(f"{prefix}/{level}", 200, {"draw_interval_seconds": seconds})
+                            self.assertEqual(self.row.draw_interval_seconds, seconds)
+                for seconds in (0, 11, 12, 13, 14, 16):
+                    before = self.db.commit.call_count
+                    self.status(f"{prefix}/{level}", 400, {"draw_interval_seconds": seconds})
+                    self.assertEqual(self.db.commit.call_count, before)
+                self.status(f"{prefix}/{level}", 422, {"draw_interval_seconds": True})
 
 
 if __name__ == "__main__":

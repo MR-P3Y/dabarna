@@ -1,9 +1,13 @@
 from collections.abc import Iterable, Mapping
+import hashlib
+import json
+import logging
 from html import escape
 
 from bot.services.game_rules import rule_kind
 import re
 
+log = logging.getLogger(__name__)
 
 def build_grid_text_from_numbers(numbers: list[int], cols: int = 5) -> str:
     """Render both legacy 4x5 cards and new 3x9 fifteen-number cards."""
@@ -30,7 +34,9 @@ def render_grid_with_marks(grid_text: str, called_numbers: list[int]) -> str:
     return escape(re.sub(r"\b\d+\b", repl, grid_text or ""))
 
 
-def render_number_grid_with_marks(numbers: list[int], called_numbers: Iterable[int], game: Mapping) -> str:
+def render_number_grid_with_marks(
+    numbers: list[int], called_numbers: Iterable[int], game: Mapping, *, fingerprint: str | None = None,
+) -> str:
     """Render validated, fixed-width cells using the stored game metadata."""
     kind = rule_kind(game)
     if kind == "UNKNOWN":
@@ -50,6 +56,11 @@ def render_number_grid_with_marks(numbers: list[int], called_numbers: Iterable[i
             low, high = max(1, col * 10), (90 if col == 8 else col * 10 + 9)
             if not occupied or occupied != sorted(occupied) or any(not low <= v <= high for v in occupied):
                 raise ValueError("اعداد ستون کارت با چیدمان ثبت‌شده ناسازگارند.")
+        if fingerprint is not None:
+            ordered = json.dumps(numbers, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            if hashlib.sha256(ordered).hexdigest() != fingerprint:
+                log.error("Telegram card layout fingerprint mismatch")
+                raise ValueError("چیدمان این کارت قابل تأیید نیست.")
     seen = set(called_numbers)
     width = max(2, len(str(max(played))))
     lines = []

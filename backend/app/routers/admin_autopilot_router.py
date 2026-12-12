@@ -24,7 +24,7 @@ class AutopilotConfigUpdateIn(BaseModel):
     announce_before_seconds: int | None = None
     countdown_seconds: int | None = None
     repeat_interval_seconds: int | None = None
-    draw_interval_seconds: int | None = None
+    draw_interval_seconds: int | None = Field(default=None, strict=True)
     cooldown_seconds: int | None = None
     min_unique_players: int | None = Field(default=None, strict=True)
     start_requirement: str | None = None

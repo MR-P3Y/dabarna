@@ -47,7 +47,9 @@ def _card_message(card: dict, game_id: int, game_state: dict, called_numbers: li
     if not isinstance(called_numbers, list) or any(type(n) is not int or n <= 0 for n in called_numbers):
         return panel(title, header + "⚠️ اعداد اعلام‌شده در دسترس نیست. دوباره تازه‌سازی کنید.")
     try:
-        grid = render_number_grid_with_marks(numbers, called_numbers, game_state)
+        grid = render_number_grid_with_marks(
+            numbers, called_numbers, game_state, fingerprint=card.get("fingerprint"),
+        )
     except ValueError as error:
         return panel(title, header + f"⚠️ {error}")
     progress = card_progress(numbers, called_numbers, game_state)

@@ -1703,5 +1703,10 @@
   "فقط فروش کارت": "Card sales only",
   "بازیکنان و فروش کارت": "Players and card sales",
   "حداقل مجموع کارت فروخته‌شده": "Minimum total cards sold",
-  "حداقل فروش کارت باید بین ۱ و ۱۰٬۰۰۰ باشد.": "Minimum card sales must be between 1 and 10,000."
+  "حداقل فروش کارت باید بین ۱ و ۱۰٬۰۰۰ باشد.": "Minimum card sales must be between 1 and 10,000.",
+  "چیدمان این کارت قابل تأیید نیست.": "This card layout could not be verified.",
+  "۱ ثانیه": "1 second",
+  "۶ ثانیه": "6 seconds",
+  "۷ ثانیه": "7 seconds",
+  "۹ ثانیه": "9 seconds"
 }

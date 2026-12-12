@@ -1,6 +1,7 @@
 from __future__ import annotations
 from app.services.crypto_destination_state import production_rotation_enabled, lock_destination_state
 
+from app.utils.card_render import read_card_cells
 from app.utils.messages import stored_rule
 from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request # type: ignore
 from sqlalchemy.orm import Session # type: ignore
@@ -2763,18 +2764,14 @@ def get_bot_admin_game_report(
     winner_cards_out: list[BotAdminWinnerCardOut] = []
     if winner_card_ids:
         card_rows = db.execute(
-            select(GameCard.id, GameCard.user_id, GameCard.numbers_json, GameCard.display_serial).where(
+            select(GameCard.id, GameCard.user_id, GameCard.numbers_json, GameCard.display_serial, GameCard.fingerprint).where(
                 GameCard.game_id == game_id,
                 GameCard.id.in_(winner_card_ids),
             )
         ).all()
-        for cid, uid, nums_raw, serial in card_rows:
-            nums = []
-            for x in _as_json_list(nums_raw):
-                try:
-                    nums.append(int(x))
-                except Exception:
-                    continue
+        for cid, uid, nums_raw, serial, fingerprint in card_rows:
+            nums = read_card_cells(nums_raw, card_id=cid, fingerprint=fingerprint,
+                                   layout=game["card_layout_version"])
             winner_cards_out.append(
                 BotAdminWinnerCardOut(
                     display_serial=serial,

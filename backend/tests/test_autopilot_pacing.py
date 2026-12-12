@@ -52,9 +52,9 @@ class PacingTests(TestCase):
         self.now=deadline
         self.assertEqual(self.tick(3)[0],'started')
 
-    def test_fast_intervals_follow_stored_rule_and_layout_not_level(self):
-        for rule,layout,fast in [('FULL_CARD',2,True),('LINE',2,False),('LEGACY',1,False),('FULL_CARD',1,False)]:
-            for level in ('LOW','HIGH',None):
-                with self.subTest(rule=rule,layout=layout,level=level):
-                    choices=allowed_draw_intervals(SimpleNamespace(game_rule=rule,card_layout_version=layout,game_level=level))
-                    self.assertEqual(all(x in choices for x in (2,3,4)),fast)
+    def test_intervals_are_available_for_manual_auto_and_every_level(self):
+        for rule, layout in (("FULL_CARD", 2), ("LINE", 2), ("LEGACY", 1)):
+            for level in ("LOW", "MEDIUM", "HIGH", None):
+                with self.subTest(rule=rule, layout=layout, level=level):
+                    game = SimpleNamespace(game_rule=rule, card_layout_version=layout, game_level=level)
+                    self.assertEqual(allowed_draw_intervals(game), (*range(1, 11), 15))

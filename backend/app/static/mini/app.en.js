@@ -144,6 +144,7 @@ function clearMiniSession() {
   state.currentUserId = 0;
   state.myCardsByGame.clear();
   state.gameSnapshots.clear();
+  seenCardLayouts.clear();
   state.liveEventCursorByGame = {};
   state.latestLiveNumberByGame = {};
   purchasedGameId = 0;
@@ -296,6 +297,7 @@ const ADMIN_NOTIFY_HIDE_MS = 8500;
 const HISTORY_LIST_LIMIT = 15;
 const CARD_HISTORY_LIMIT = 10;
 const LIVE_EVENTS_LIMIT = 15;
+const DRAW_INTERVALS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15];
 
 const UI_TEXT = {
   brandTitle: "Toofan Dabarna",
@@ -2394,16 +2396,10 @@ function renderFocusSnapshot(snap) {
   const select = getEl("focusCardSelect");
   updatePlayerChoices(select, snap.my_cards.map(c => [c.card_id, "Card " + toFaDigits(c.display_serial || c.card_id)]));
   const card = snap.my_cards.find(c => String(c.card_id) === select.value);
-  const cells = card?.numbers;
-  if (!Array.isArray(cells) || cells.length !== 27 || !cells.every(n => n === 0 || validNumber(n)) ||
-      new Set(cells.filter(Boolean)).size !== 15 || [0,9,18].some(i => cells.slice(i,i+9).filter(Boolean).length !== 5)) {
-    getEl("focusGrid").replaceChildren();
-    getEl("focusMatches").textContent = "This card layout does not match full-card rules.";
-  } else {
-    const hits = new Set(called);
-    getEl("focusGrid").innerHTML = buildCardGrid(cells, hits, new Set(called.slice(-1)));
-    getEl("focusMatches").textContent = toFaDigits(cells.filter(n => n && hits.has(n)).length) + " of 15 numbers matched";
-  }
+  const hits = new Set(called);
+  const cells = card?.layoutConflict ? null : cardCells(card, focusGameId, 2);
+  getEl("focusGrid").innerHTML = buildCardGrid(cells, hits, new Set(called.slice(-1)));
+  getEl("focusMatches").textContent = cells ? toFaDigits(cells.filter(n => n && hits.has(n)).length) + " of 15 numbers matched" : "";
   getEl("focusReadout").hidden = false;
   getEl("focusState").textContent = "Game " + (snap.game.display_code || toFaDigits(focusGameId));
   const lastNumber = called.length ? toFaDigits(called.at(-1)) : "—";
@@ -3668,17 +3664,49 @@ function buildCalledStream(numbers, freshNumbers = [], limit = 42) {
     .join("");
 }
 
+const seenCardLayouts = new Map();
+
+function cardCells(card, gameId, layout, reference) {
+  const values = card?.numbers;
+  const key = `${state.currentUserId}:${gameId}:${card?.card_id}`;
+  const previous = seenCardLayouts.get(key);
+  const v2 = Number(layout ?? card?.card_layout_version) === 2 || values?.length === 27 || Boolean(previous);
+  if (!v2) return Array.isArray(values) ? values : null;
+  const positive = Array.isArray(values) ? values.filter(value => value > 0) : [];
+  const valid = Array.isArray(values) && values.length === 27 && positive.length === 15 &&
+    new Set(positive).size === 15 &&
+    values.every(n => Number.isInteger(n) && n >= 0 && n <= 90) &&
+    [0, 9, 18].every(start => values.slice(start, start + 9).filter(Boolean).length === 5) &&
+    Array.from({ length: 9 }, (_, col) => col).every(col => {
+      const column = [values[col], values[col + 9], values[col + 18]].filter(Boolean);
+      return column.length > 0 && column.every((value, i) =>
+        value >= Math.max(1, col * 10) && value <= (col === 8 ? 90 : col * 10 + 9) &&
+        (i === 0 || column[i - 1] < value));
+    });
+  const order = valid ? values.join(",") : null;
+  const disagrees = reference && (!Array.isArray(reference.numbers) || reference.numbers.join(",") !== order);
+  if (!valid || (previous && previous !== order) || disagrees) {
+    console.error("[mini] card layout mismatch", { gameId, cardId: card?.card_id });
+    return null;
+  }
+  seenCardLayouts.set(key, order);
+  return values;
+}
+
 function buildCardGrid(numbers, calledSet, freshSet, winnerSet = new Set()) {
-  const list = Array.isArray(numbers) ? numbers : [];
+  if (!numbers?.length) return "<span class=\"card-layout-error\">This card layout could not be verified.</span>";
+  const list = numbers;
   return list
     .map((n, idx) => {
       const num = Number(n);
+      const position = list.length === 27
+        ? ` data-slot="${idx}" style="grid-row:${Math.floor(idx / 9) + 1};grid-column:${idx % 9 + 1}"` : "";
       if (list.length === 27 && num === 0) {
-        return '<span class="num-chip empty-cell" aria-hidden="true"></span>';
+        return `<span class="num-chip empty-cell"${position} aria-hidden="true"></span>`;
       }
       let cls = freshSet.has(num) ? "num-chip called fresh" : calledSet.has(num) ? "num-chip called" : "num-chip";
       if (winnerSet.has(idx)) cls += " win";
-      return `<span class="${cls}">${safeText(num)}</span>`;
+      return `<span class="${cls}"${position}>${safeText(num)}</span>`;
     })
     .join("");
 }
@@ -3898,8 +3926,8 @@ function renderCardsActive(activeGames) {
           <div class="cards-active-grid">
             ${g.cards
               .map((c) => {
-                const nums = Array.isArray(c.numbers) ? c.numbers : [];
-                const progress = cardProgressInfo(nums, calledSet, nums.length === 27 ? g.gameRule : "LEGACY");
+                const nums = c.layoutConflict ? null : cardCells(c, g.gameId, g.snapshot?.game?.card_layout_version);
+                const progress = cardProgressInfo(nums || [], calledSet, nums?.length === 27 ? g.gameRule : "LEGACY");
                 const rowWinner = new Set((g.rowWinnerCardIds || []).map((x) => Number(x)));
                 const colWinner = new Set((g.colWinnerCardIds || []).map((x) => Number(x)));
                 const isRowWinner = rowWinner.has(Number(c.card_id));
@@ -3911,7 +3939,7 @@ function renderCardsActive(activeGames) {
                 const winnerText = winnerKindLabelByFlags({
                   row: isRowWinner,
                   col: isColWinner,
-                  rule: nums.length === 27 ? g.gameRule : "LEGACY",
+                  rule: nums?.length === 27 ? g.gameRule : "LEGACY",
                 });
                 const winnerLabel = winnerText ? `<span class="winner-kind-pill">${safeText(winnerText)}</span>` : "";
                 const cardClass = isRowWinner || isColWinner ? "card-pro winner-focus" : "card-pro";
@@ -3927,7 +3955,7 @@ function renderCardsActive(activeGames) {
                       <small class="card-progress-rule">${safeText(progress.ruleHint)}</small>
                       <div class="card-progress-bar" role="progressbar" aria-label="${safeText(progress.label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress.percent}"><i style="width:${progress.percent}%"></i></div>
                     </div>
-                    <div class="mini-card-grid ${nums.length === 27 ? "v2" : ""}">${buildCardGrid(nums, calledSet, freshSet, winnerCells)}</div>
+                    <div class="mini-card-grid ${nums?.length === 27 ? "v2" : ""}">${buildCardGrid(nums, calledSet, freshSet, winnerCells)}</div>
                   </div>
                 `;
               })
@@ -4045,11 +4073,12 @@ async function openHistoryModalForGame(gameId, { cardId = 0, source = "history" 
 
     const cardsHtml = shownCards
       .map((c) => {
-        const nums = Array.isArray(c?.numbers) ? c.numbers : [];
+        const nums = cardCells(c, gid, snapshot?.game?.card_layout_version,
+          snapshot?.my_cards?.find(item => Number(item.card_id) === Number(c.card_id)));
         const isRowWinner = rowWinnerSet.has(Number(c.card_id || 0));
         const isColWinner = colWinnerSet.has(Number(c.card_id || 0));
         const winnerCells = calcWinnerCellIndices(nums, calledSet, { row: isRowWinner, col: isColWinner });
-        const winnerLabel = winnerKindLabelByFlags({ row: isRowWinner, col: isColWinner, rule: nums.length === 27 ? gameRule : "LEGACY" });
+        const winnerLabel = winnerKindLabelByFlags({ row: isRowWinner, col: isColWinner, rule: nums?.length === 27 ? gameRule : "LEGACY" });
         const resultText = winnerLabel ? `Winner: ${winnerLabel}` : "No winner recorded yet";
         return `
           <div class="history-modal-card-item history-modal-card-item-ux21">
@@ -4060,7 +4089,7 @@ async function openHistoryModalForGame(gameId, { cardId = 0, source = "history" 
             </div>
             ${winnerLabel ? `<span class="winner-kind-pill">${safeText(winnerLabel)}</span>` : ""}
             <div class="history-modal-result history-modal-result-ux21">${safeText(resultText)}</div>
-            <div class="mini-card-grid ${nums.length === 27 ? "v2" : ""}">${buildCardGrid(nums, calledSet, new Set(), winnerCells)}</div>
+            <div class="mini-card-grid ${nums?.length === 27 ? "v2" : ""}">${buildCardGrid(nums, calledSet, new Set(), winnerCells)}</div>
           </div>
         `;
       })
@@ -4114,12 +4143,13 @@ async function openAdminWinnerCardModal(gameId, cardId) {
     const calledSet = new Set(calledNumbers);
     const rowWinnerSet = new Set((st.row_winner_card_ids || []).map((x) => Number(x)));
     const colWinnerSet = new Set((st.col_winner_card_ids || []).map((x) => Number(x)));
-    const nums = Array.isArray(card?.numbers) ? card.numbers : [];
+    const nums = cardCells(card, gid, snapshot?.game?.card_layout_version,
+      snapshot?.my_cards?.find(item => Number(item.card_id) === cid));
     const isRowWinner = rowWinnerSet.has(Number(cid));
     const isColWinner = colWinnerSet.has(Number(cid));
     const gameRule = String(st.game_rule || snapshot?.game?.game_rule || "LEGACY").toUpperCase();
     const winnerCells = calcWinnerCellIndices(nums, calledSet, { row: isRowWinner, col: isColWinner });
-    const winnerLabel = winnerKindLabelByFlags({ row: isRowWinner, col: isColWinner, rule: nums.length === 27 ? gameRule : "LEGACY" }) || "Winning card";
+    const winnerLabel = winnerKindLabelByFlags({ row: isRowWinner, col: isColWinner, rule: nums?.length === 27 ? gameRule : "LEGACY" }) || "Winning card";
     const user = card?.user || {};
     const username = String(user?.username || "").trim();
     const displayName = String(user?.display_name || "").trim();
@@ -4138,7 +4168,7 @@ async function openAdminWinnerCardModal(gameId, cardId) {
         — Last number: ${safeText(st.last_number ?? "-")}
         — Called numbers: ${safeText(calledNumbers.length)}
       </div>
-      <div class="mini-card-grid ${nums.length === 27 ? "v2" : ""}">${buildCardGrid(nums, calledSet, new Set(), winnerCells)}</div>
+      <div class="mini-card-grid ${nums?.length === 27 ? "v2" : ""}">${buildCardGrid(nums, calledSet, new Set(), winnerCells)}</div>
     `;
     if (btn) {
       btn.disabled = false;
@@ -4209,9 +4239,13 @@ async function refreshCards({ silent = false } = {}) {
   const activeGames = gameIds.map((gid) => {
     const recentCards = byGame.get(gid) || [];
     const snap = snapshots.get(gid) || null;
-    const recentById = new Map(recentCards.map(c => [c.card_id, c]));
+    const recentById = new Map(recentCards.map(c => [Number(c.card_id), c]));
     const cards = Array.isArray(snap?.my_cards)
-      ? snap.my_cards.map(c => ({...recentById.get(c.card_id), ...c}))
+      ? snap.my_cards.map(c => {
+        const reference = recentById.get(Number(c.card_id));
+        const layout = snap?.game?.card_layout_version ?? reference?.card_layout_version;
+        return { ...reference, ...c, layoutConflict: !cardCells(c, gid, layout, reference) };
+      })
       : recentCards;
     const calledNumbers = Array.isArray(snap?.state?.called_numbers)
       ? snap.state.called_numbers.map((x) => Number(x)).filter((x) => Number.isFinite(x))
@@ -4225,7 +4259,7 @@ async function refreshCards({ silent = false } = {}) {
 
     return {
       gameId: gid,
-      snapshot: snap,
+      snapshot: snap && { ...snap, my_cards: cards },
       displayCode: snap?.game?.display_code || cards[0]?.display_code,
       status: String(snap?.game?.status || cards[0]?.game_status || "LOBBY"),
       eventMarker: Number(snap?.last_event_id || 0),
@@ -4239,7 +4273,7 @@ async function refreshCards({ silent = false } = {}) {
     };
   }).filter(g => g.cards.length && ACTIVE_GAME_STATUSES.has(g.status));
   if (focusGameId) {
-    const current = snapshots.get(focusGameId);
+    const current = activeGames.find(game => game.gameId === focusGameId)?.snapshot || snapshots.get(focusGameId);
     if (current) renderFocusSnapshot(current);
     else focusMessage("Could not refresh the game. Waiting for connection…");
   }
@@ -8891,7 +8925,7 @@ function renderAdminAutopilotConfig(payload) {
               <div>
                 <label for="autopilotDrawInterval_${safeText(level)}">Number calling interval</label>
                 <select id="autopilotDrawInterval_${safeText(level)}">
-                  ${(item.game_rule === "FULL_CARD" ? [2, 3, 4, 5, 8, 10, 15] : [5, 8, 10, 15]).map((value) => `
+                  ${(item.allowed_draw_intervals || DRAW_INTERVALS).map((value) => `
                     <option value="${value}" ${drawInterval === value ? "selected" : ""}>${toFaDigits(value)} seconds</option>
                   `).join("")}
                 </select>
@@ -9117,7 +9151,7 @@ async function saveAdminAutopilotLevel(level, canEditCommission, button = null) 
   if (repeatInterval == null || repeatInterval < 60 || repeatInterval > 86400) throw new Error("Delay between games must be 60–86400 seconds.");
   if (minPlayers == null || minPlayers < 1 || minPlayers > 2147483647) throw new Error("Minimum players must be a positive integer within the supported range.");
   if (announceBefore == null || announceBefore < 10) throw new Error("Announcement time must be at least 10 seconds.");
-  if (![2, 3, 4, 5, 8, 10, 15].includes(drawInterval)) throw new Error("Invalid number calling interval.");
+  if (!DRAW_INTERVALS.includes(drawInterval)) throw new Error("Invalid number calling interval.");
 
   const payload = {
     card_price: price,
@@ -9751,7 +9785,7 @@ function renderAdminAutoDraw() {
   const countdownEl = getEl("adminAutoDrawCountdown");
   const intervalEl = getEl("adminAutoDrawInterval");
   const allowedIntervals = Array.isArray(data.allowed_intervals) ? data.allowed_intervals :
-    (game?.game_rule === "FULL_CARD" && Number(game?.card_layout_version) === 2 ? [2,3,4,5,8,10,15] : [5,8,10,15]);
+    DRAW_INTERVALS;
   if (intervalEl) [...intervalEl.options].forEach(option => { option.disabled = !allowedIntervals.includes(Number(option.value)); });
   const modeEl = getEl("adminDrawModeLabel");
   const lockEl = getEl("adminDrawModeLock");
