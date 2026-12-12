@@ -78,7 +78,7 @@ def host(monkeypatch, tmp_path):
         if cid == "new-player" and state["error"] == "player":
             raise RuntimeError("player unhealthy")
 
-    monkeypatch.setattr(release, "original", lambda role, record: containers[role])
+    monkeypatch.setattr(release, "original", lambda role, record, **kwargs: containers[role])
     monkeypatch.setattr(release, "inspect", containers.__getitem__)
     monkeypatch.setattr(release, "docker", docker)
     monkeypatch.setattr(release.stage.qa, "inspect_image", lambda image: {"Id": image})

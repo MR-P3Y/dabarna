@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 STAGED_REF = "c8e4f525dc3472e0eb3ae89a87eec132caa15b9c"
 MANIFEST = Path("/root/pr77-stage.SzlqXc/review-final/manifest.json")
 WORK = Path("/root/pr77-cutover-c8e4f525dc34")
+FIRST_WORK = WORK
 OLD_REV, NEW_REV = "20261128_0015", "20261211_0016"
 ORDER = ("core", "player", "bot")
 GRACE = {"core": 120, "player": 60, "bot": 60}
@@ -84,8 +85,15 @@ with engine.begin() as conn:
     elif mode == "verify":
         migration.verify_upgrade(conn, json.loads(journal.read_text()))
 engine.dispose()
-if mode == "upgrade":
-    command.upgrade(Config("/app/alembic.ini"), migration.revision)
+if mode in ("preflight", "upgrade"):
+    from app.core.config import DATABASE_URL
+    if DATABASE_URL != os.environ["DATABASE_URL"] or DATABASE_URL != Path("/pr77-db-url").read_text().strip():
+        raise RuntimeError("application configuration overrode the approved DBA connection")
+    config = Config("/app/alembic.ini")
+    if mode == "preflight":
+        command.current(config)
+    else:
+        command.upgrade(config, migration.revision)
 """
 
 
@@ -180,14 +188,14 @@ def assert_unchanged(journal, manifest):
     require(sha(Path(stage.qa.PLAYER_SOURCE).read_bytes()) == stage.PLAYER_ENTRY_SHA, "Player bind source changed")
 
 
-def original(role, record):
+def original(role, record, *, allow_restart=False):
     current = inspect(stage.ROLES[role][0])
     saved = json.loads((MANIFEST.parent / f"{role}-original.json").read_text())
     require(current["Id"] == record["original_id"] and current["Image"] == record["base_id"],
             f"{role}: current original differs from manifest")
     for key in ("Id", "Image", "Config", "HostConfig", "Mounts"):
         require(current[key] == saved[key], f"{role}: live runtime drift")
-    require(current["State"]["Running"] and current["State"]["StartedAt"] == saved["State"]["StartedAt"],
+    require(current["State"]["Running"] and (allow_restart or current["State"]["StartedAt"] == saved["State"]["StartedAt"]),
             f"{role}: original restarted or stopped")
     return current
 
@@ -200,6 +208,7 @@ def migration(mode, journal, db_url):
     flags += ["--mount", journal_mount if mode == "upgrade" else journal_mount + ",readonly"]
     docker("run", "--rm", "--name", MIGRATOR, "--pull=never", "--network", NETWORK, "--user", "0:0", "--read-only",
            "--cap-drop=ALL", "--security-opt=no-new-privileges", "-e", "PYTHONDONTWRITEBYTECODE=1",
+           "-e", "REDIS_URL=redis://127.0.0.1:1/0",
            *stage.qa.LIMITS, *flags, "--workdir", "/app", "--entrypoint", "python",
            image, "-c", DDL, mode, database, uuid, sensitive=True, timeout=600)
 
@@ -331,9 +340,9 @@ def rollback(journal, manifest, db_url):
     save(journal, "ROLLED_BACK")
 
 
-def deploy(manifest, db_url):
+def deploy(manifest, db_url, *, retry=False):
     require(not WORK.exists(), "cutover directory already exists; inspect the saved journal before continuing")
-    originals = {role: original(role, manifest["roles"][role]) for role in ORDER}
+    originals = {role: original(role, manifest["roles"][role], allow_restart=retry) for role in ORDER}
     mysql = inspect(MYSQL)
     core_endpoint = originals["core"]["NetworkSettings"]["Networks"][NETWORK]
     require(mysql["State"]["Running"] and
@@ -354,7 +363,7 @@ def deploy(manifest, db_url):
         require(stage.qa.inspect_image(record["image_id"])["Id"] == record["image_id"], f"{role}: image missing")
         journal["targets"][role] = {
             "old": old["Id"], "new": None, "image": record["image_id"], "name": name, "temporary": temp,
-            "backup": f"{name}-rollback-pr77-{old['Id'][:12]}", "project": f"davarna-pr77-{role}",
+            "backup": f"{name}-rollback-pr77-{old['Id'][:12]}", "project": f"davarna-pr77-{role}" + ("-retry1" if retry else ""),
             "restart": restart_policy(old), "aliases": {
                 key: endpoint.get("Aliases") or [] for key, endpoint in old["NetworkSettings"]["Networks"].items()
             },
@@ -374,7 +383,7 @@ def deploy(manifest, db_url):
     checked_manifest()
     assert_unchanged(journal, manifest)
     for role in ORDER:
-        original(role, manifest["roles"][role])
+        original(role, manifest["roles"][role], allow_restart=retry)
     require(guard() == journal["speeds"], "maintenance or speeds changed before shutdown")
     try:
         save(journal, "QUIESCING_WRITERS")
@@ -436,11 +445,13 @@ def interrupted(signum, frame):
 
 
 def main():
+    global WORK
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ref", required=True, help="exact reviewed cutover script commit")
     parser.add_argument("--db-url-file", type=Path, required=True, help="private root-owned DBA URL file")
     parser.add_argument("--approve-production-cutover", action="store_true")
     parser.add_argument("--rollback-app", action="store_true", help="restore originals after successful deployment")
+    parser.add_argument("--retry-after-pre-ddl-rollback", action="store_true")
     args = parser.parse_args()
     require(os.geteuid() == 0 and args.approve_production_cutover, "root and explicit production approval are required")
     require(re.fullmatch(r"[a-f0-9]{40}", args.ref) and
@@ -454,6 +465,13 @@ def main():
         signal.signal(signal.SIGINT, interrupted)
         signal.signal(signal.SIGTERM, interrupted)
         manifest = checked_manifest()
+        if args.retry_after_pre_ddl_rollback:
+            prior = json.loads(private_file(FIRST_WORK / "cutover.json").read_text())
+            require(prior["phase"] == "ROLLED_BACK" and prior["ddl"] == "not_started"
+                    and prior["manifest_sha"] == sha(MANIFEST.read_bytes())
+                    and all(prior["targets"][role]["old"] == manifest["roles"][role]["original_id"] for role in ORDER)
+                    and not (FIRST_WORK / "ddl/ddl.json").exists(), "first attempt is not a verified pre-DDL rollback")
+            WORK = FIRST_WORK.with_name(FIRST_WORK.name + "-retry1")
         if args.rollback_app:
             journal = json.loads(private_file(WORK / "cutover.json").read_text())
             require(journal["phase"] == "DEPLOYED", "journal requires explicit incident review")
@@ -461,7 +479,7 @@ def main():
             require(guard() == journal["speeds"], "maintenance or speeds changed; review rollback compatibility")
             rollback(journal, manifest, args.db_url_file.absolute())
         else:
-            deploy(manifest, args.db_url_file.absolute())
+            deploy(manifest, args.db_url_file.absolute(), retry=args.retry_after_pre_ddl_rollback)
 
 
 if __name__ == "__main__":
