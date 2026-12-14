@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - fix/simple-wallet-dashboard
+      - feature/cards-overview-20261215
       - feature/admin-workspace-20261215
   pull_request:
     branches:
