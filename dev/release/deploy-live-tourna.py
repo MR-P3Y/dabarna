@@ -22,7 +22,7 @@ docker, require, inspect, sha = release.docker, release.require, release.inspect
 BASE = "fa10448f87c095a00767f6ad45cc8f7e39ff423e"
 ROLES = ("core", "player")
 SOURCES = {
-    "core": ("app/routers/mini_router.py", "app/routers/public_results_router.py"),
+    "core": ("app/routers/mini_router.py",),
     "player": tuple("app/static/mini/" + p for p in ("app.js", "app.en.js", "index.html", "en.html", "styles.css")),
 }
 PR77 = Path("/root/pr77-stage.SzlqXc/review-final/manifest.json")

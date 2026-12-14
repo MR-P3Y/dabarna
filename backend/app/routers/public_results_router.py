@@ -14,11 +14,6 @@ from app.utils.messages import stored_rule
 
 router = APIRouter(prefix="/mini-api", tags=["public-results"])
 
-def masked_winner_alias(username: str | None, first_name: str | None) -> str:
-    name = str(username or first_name or "").strip()
-    return name[:2] + "•••" if name else "•••"
-
-
 @router.get("/games/recent-results")
 def recent_results(response: Response, user_id: int = Depends(get_mini_user_id), db: Session = Depends(get_db)):
     response.headers["Cache-Control"] = "private, no-store"
@@ -59,7 +54,8 @@ def recent_results(response: Response, user_id: int = Depends(get_mini_user_id),
                     continue
                 verified_users.add(uid)
                 user = db.get(User, uid)
-                alias = masked_winner_alias(getattr(user, "username", None), getattr(user, "first_name", None))
+                name = str(getattr(user, "username", None) or getattr(user, "first_name", None) or "").strip()
+                alias = (name[:2] + "•••") if name else "•••"
                 amount = amounts[index] if isinstance(amounts, list) and index < len(amounts) else None
                 if type(amount) is not int or amount < 0:
                     amount = None

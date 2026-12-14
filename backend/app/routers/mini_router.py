@@ -71,7 +71,6 @@ from app.services.game_autopilot_worker import GameAutopilotWorker
 from app.models.game_event import GameEvent
 from app.models.admin_audit import AdminAuditLog
 from app.models.settings import AppSetting
-from app.routers.public_results_router import masked_winner_alias
 from app.models.user import User
 from app.models.wallet import Wallet, WalletTx
 from app.models.rbac import Role, UserRole
@@ -2022,11 +2021,14 @@ def _live_tourna(db: Session, game: Game, viewer_id: int) -> list[dict]:
         .where(GameCard.game_id == game.id, GameCard.id.in_(owners))
         .order_by(GameCard.display_serial, GameCard.id)
     )
-    return [
-        {"alias": masked_winner_alias(username, first_name), "card": serial or cid,
-         "my_card_id": cid if owner == viewer_id else None}
-        for cid, owner, serial, username, first_name in rows if owners[cid] == owner
-    ]
+    winners = []
+    for cid, owner, serial, username, first_name in rows:
+        if owners[cid] != owner:
+            continue
+        name = str(username or first_name or "").strip()
+        winners.append({"alias": name[:2] + "•••" if name else "•••", "card": serial or cid,
+                        "my_card_id": cid if owner == viewer_id else None})
+    return winners
 
 
 @router.get("/games/{game_id}/snapshot", response_model=MiniGameSnapshotOut)
