@@ -145,7 +145,8 @@ try {
       await page.locator("#withdrawFullNameInput").fill("Test User");
       await page.locator("#withdrawCardInput").fill("111122223333444");
       await page.locator("#submitWithdrawBtn").click();
-      assert.equal(submits.length,2);
+      assert.equal(submits.filter(r => r.path === "/mini-api/withdraws").length, 0,
+        "an invalid card must never submit a withdrawal");
       await page.locator("#withdrawCardInput").fill(fa ? "۱۱۱۱۲۲۲۲۳۳۳۳۴۴۴۴" : "1111222233334444");
       assert.equal(await page.locator("#withdrawReviewStep").isVisible(), true);
       await page.locator("#submitWithdrawBtn").click();
