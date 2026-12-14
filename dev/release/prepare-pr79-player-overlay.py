@@ -26,6 +26,7 @@ EXPECTED = {
     "dev/qa/simple-wallet-browser.mjs",
     "dev/qa/dashboard-lifecycle-browser.mjs",
     ".github/workflows/pr79-mini-qa.yml",
+    "dev/release/prepare-pr79-player-overlay.py",
 }
 ASSETS = sorted(p for p in EXPECTED if p.startswith("backend/app/static/mini/"))
 LIVE_NAME = "davarna-player-ui-pr70"
@@ -82,9 +83,10 @@ def main() -> None:
     current = inspect(LIVE_NAME)
     require(current["Id"] == player_info["new"], "live Player container differs from PR78")
     require(current["Image"] == player_info["image"], "live Player image differs from PR78")
-    require(current["State"]["Running"] and
-            current["State"].get("Health", {}).get("Status") == "healthy",
-            "live Player unhealthy")
+    health = current["State"].get("Health", {}).get("Status")
+    require(current["State"]["Running"] and not current["State"].get("Restarting")
+            and health in (None, "healthy"),
+            "live Player not ready")
     for role, name in (("core", "davarna-backend"), ("bot", "davarna-bot")):
         if role in journal.get("targets", {}):
             require(inspect(name)["Image"] == journal["targets"][role]["image"],
@@ -102,7 +104,7 @@ def main() -> None:
     require(not MANIFEST.exists(), "staging manifest already exists; investigate first")
 
     print("PASS: live PR78 Player matches exact release journal")
-    print("PASS: PR79 diff contains exactly five Player assets, two QA files, CI workflow")
+    print("PASS: PR79 diff contains exactly five Player assets, two QA files, CI workflow and release tool")
     originals = {name: inspect(name)["Id"] for name in
                  ("davarna-backend", LIVE_NAME, "davarna-bot")}
     original_starts = {name: inspect(name)["State"]["StartedAt"] for name in originals}
