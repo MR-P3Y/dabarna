@@ -30,6 +30,13 @@ FILES = {
     "davarna-player-ui-pr70": {"backend/app/static/mini/" + n: "/app/app/static/mini/" + n for n in PLAYER_FILES},
     "davarna-bot": {"davarna-bot/bot/" + n: "/app/bot/" + n for n in BOT_FILES},
 }
+CORE_SOURCE = "backend/app/routers/mini_router.py"
+CORE_DEST = "/app/app/routers/mini_router.py"
+CORE_PR78_JOURNAL = Path("/root/davarna-live-tourna-547fe7bab4c9/cutover.json")
+CORE_LIVE_SHA = "e570cebdffe628b54f11236e5fc2a95a48b16f671034fd2e703ca212af4445d0"
+CORE_BASE_SHA = "cce6ca4bd1fac05252536a4689e90a6eecb14aac8c2c22854a2bb1415a0b91cb"
+CORE_FEATURE_SHA = "83b18612aea88db0f0b0870031bf0358f4701d3cbf86c158b75f958f1308633a"
+CORE_MERGED_SHA = "bcf898cab5478b33475cebaca95e66b30f833a718e824ae6fa5e481111d15214"
 ADDED = {"davarna-bot/bot/services/forum_outbox.py","davarna-bot/bot/services/public_rules.py"}
 QA = {".github/workflows/pr79-mini-qa.yml",".github/workflows/telegram-public-contract.yml",
       "dev/qa/card-stability-browser.mjs","dev/qa/forum-outbox-test.py","dev/qa/telegram-rules-notices-test.py"}
@@ -51,6 +58,29 @@ def snapshot():
 def isolated(tag, entry, *args):
     return dock("run","--rm","--pull=never","--network=none","--read-only",
                 "--cap-drop","ALL","--no-healthcheck","--entrypoint",entry,tag,*args)
+
+def merge_verified_core(current, live, base, feature):
+    """Preserve the exact audited PR78 overlay, never accept arbitrary drift."""
+    j = json.loads(prior.private(CORE_PR78_JOURNAL))
+    require(j["phase"] == "DEPLOYED" and j["ref"] == "547fe7bab4c92491cd05b9caa7b69ea58511ac3f",
+            "PR78 deployed journal drift")
+    t = j["targets"]["core"]
+    require((t["new"],t["image"]) == (current["Id"],current["Image"])
+            and t["hashes"][CORE_DEST] == CORE_LIVE_SHA, "PR78 Core provenance mismatch")
+    require(tuple(map(prior.digest,(live,base,feature))) == (CORE_LIVE_SHA,CORE_BASE_SHA,CORE_FEATURE_SHA),
+            "audited Core input hash drift")
+    with tempfile.TemporaryDirectory(prefix="pr85-verified-core-") as directory:
+        p = Path(directory)
+        for name,data in (("live",live),("base",base),("feature",feature)):
+            (p/name).write_bytes(data)
+        merged = subprocess.run(["git","merge-file","-p",str(p/"live"),str(p/"base"),str(p/"feature")],
+                                capture_output=True,timeout=30)
+        require(merged.returncode==0 and prior.digest(merged.stdout)==CORE_MERGED_SHA,
+                "Core merge differs from audited dry-run")
+        compile(merged.stdout,CORE_SOURCE,"exec")
+        print("PASS: verified PR78 Core journal and exact nonconflicting PR85 merge",flush=True)
+        return merged.stdout
+
 
 def check_runtime():
     bot = ins("davarna-bot")
@@ -124,13 +154,20 @@ def main():
                     meta_path = "/app/bot/services/user_topics.py"
                 else:
                     old = git("show",BASE+":"+src)
-                    require(prior.asset_in(current["Id"],dst)==prior.digest(old),"live source drift: "+name+" "+src)
-                    require(isolated(base_tag,"cat",dst)==old,"image source drift: "+name+" "+src)
+                    image_bytes = isolated(base_tag,"cat",dst)
+                    live_sha = prior.asset_in(current["Id"],dst)
+                    require(live_sha==prior.digest(image_bytes),"live differs from base image: "+name+" "+src)
+                    if src == CORE_SOURCE and name == "davarna-backend":
+                        require(live_sha==CORE_LIVE_SHA,"unreviewed Core drift")
+                    else:
+                        require(image_bytes==old,"source drift: "+name+" "+src)
                     meta_path = dst
                 meta = isolated(base_tag,"stat","-c","%u:%g %a",meta_path).decode().strip()
                 require(re.fullmatch(r"[0-9]+:[0-9]+ [0-7]{3,4}",meta),"invalid file permissions")
                 owner,mode = meta.split()
                 new = git("show",SOURCE+":"+src)
+                if src == CORE_SOURCE and name == "davarna-backend":
+                    new = merge_verified_core(current,image_bytes,old,new)
                 if src.endswith(".py"):
                     compile(new,src,"exec")
                 assets[dst]=(new,owner,mode)
@@ -165,7 +202,8 @@ def main():
         prior.routes()
         prior.served(m["asset_hashes"])
         record={"status":"NON_DEPLOYED","source_ref":SOURCE,"base_ref":BASE,"pr83_stage_sha":stage_sha,
-                "live":before,"candidates":results,"settings":settings}
+                "live":before,"candidates":results,"settings":settings,
+                "core_merge":{"live":CORE_LIVE_SHA,"base":CORE_BASE_SHA,"feature":CORE_FEATURE_SHA,"merged":CORE_MERGED_SHA}}
         with MANIFEST.open("x") as f:
             json.dump(record,f,indent=2)
             f.flush()
