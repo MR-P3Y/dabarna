@@ -634,14 +634,17 @@ async def _send_game_started_to_lane(bot: Bot, *, game_id: int, report: dict, ev
         return True
     game = report.get("game") or {}
     topic = _to_int(game.get("tg_topic_id"), 0)
-    if game.get("execution_source") != "SYSTEM" or topic == user_topic_id(game_start_announcement_topic()):
+    if topic == user_topic_id(game_start_announcement_topic()):
         return True
-    if not _is_configured_game_lane(game):
+    if topic <= 0 or game_topic_name_for_id(topic) is None:
+        return False
+    if game.get("execution_source") == "SYSTEM" and not _is_configured_game_lane(game):
         return False
     mode_line = _game_start_draw_line(event)
     message = (
         f"🚀 <b>بازی #{game.get('display_code') or game_id} شروع شد!</b>\n"
         f"🎮 {user_game_topic_title(topic)}\n"
+        f"{_game_rule_notice_line(game)}"
         f"{mode_line + chr(10) if mode_line else ''}"
         "🔢 اعداد را در بخش «اعداد زنده» دنبال کنید."
     )
