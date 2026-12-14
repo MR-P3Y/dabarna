@@ -7,7 +7,7 @@
     <script src="./language.js?v=20261124" defer></script>
     <title>مینی‌اپ دبرنای طوفان</title>
     <link rel="stylesheet" href="./tracking.css?v=20261125results" />
-    <link rel="stylesheet" href="./styles.css?v=unified-blue-20261123&amp;card-layout=20261211&amp;tourna=20261214&amp;simple-wallet=3" />
+    <link rel="stylesheet" href="./styles.css?v=unified-blue-20261123&amp;card-layout=20261211&amp;tourna=20261214&amp;simple-wallet=3&amp;focus-cards-admin=1" />
     <link rel="stylesheet" href="./ux-v2.css?v=remaining-ux-v1&amp;automation=20261113&amp;editor=20261114&amp;player=20261125results" />
     <link rel="stylesheet" href="./language.css?v=20261124" />
   </head>
@@ -155,7 +155,7 @@
 
         <section id="view-cards" class="view">
           <section id="cardFocus" class="panel glass" aria-labelledby="focusTitle" hidden>
-            <header><h2 id="focusTitle">حالت تمرکز پرکردنی</h2>
+            <header><h2 id="focusTitle">حالت تمرکز بازی</h2>
               <button id="exitCardFocus" type="button" class="small-btn">بازگشت به کارت‌ها</button></header>
             <p id="focusState" role="status"></p>
             <div id="focusReadout">
@@ -163,7 +163,10 @@
               <p class="focus-recent-row"><span>اعداد اخیر</span> <span id="focusRecent"></span></p>
               <label for="focusCardSelect">کارت من</label> <select id="focusCardSelect"></select>
               <div id="focusGrid" class="mini-card-grid v2"></div>
+              <p id="focusRule" class="hint"></p>
               <p id="focusMatches"></p>
+              <p id="focusRows" class="focus-rows" hidden></p>
+              <div id="focusTourna" hidden></div>
             </div>
           </section>
           <article id="cardsPanel" class="glass panel cards-panel">
@@ -190,21 +193,16 @@
               <div id="cardsActiveList" class="cards-active-list"></div>
             </div>
 
-            <div class="cards-box mt-12">
-              <div class="cards-box-head">
-                <h3 id="cardsHistoryTitle">تاریخچه خرید کارت</h3>
-                <span id="cardsHistoryMeta" class="meta">اسکرول‌پذیر</span>
-              </div>
+            <details class="cards-box simple-details cards-secondary mt-12">
+              <summary><span id="cardsHistoryTitle">تاریخچه خرید کارت</span> <span id="cardsHistoryMeta" class="meta">اسکرول‌پذیر</span></summary>
               <div id="cardsHistoryList" class="cards-history-scroll"></div>
-            </div>
+            </details>
 
-            <div class="cards-box mt-12">
-              <div class="cards-box-head">
-                <h3 id="cardsWinsTitle">بردهای من</h3>
-                <select id="winsGameFilter" class="small-select"></select>
-              </div>
+            <details class="cards-box simple-details cards-secondary mt-12">
+              <summary id="cardsWinsTitle">بردهای من</summary>
+              <div class="cards-box-head"><label for="winsGameFilter">فیلتر بازی</label><select id="winsGameFilter" class="small-select"></select></div>
               <div id="cardsWinsTimeline" class="cards-history-scroll"></div>
-            </div>
+            </details>
             <details class="quick-guide quick-guide-collapse">
               <summary>راهنمای کارت‌ها و برد</summary>
               <p id="cardsGuideText">برای هر کارت می‌بینی چند عدد خوانده شده و چه نوع بردی در انتظار است. جزئیات بازی‌های قبلی را از تاریخچه باز کن.</p>
@@ -480,6 +478,8 @@
               <button type="button" data-admin-jump="adminAutopilotList">بازی خودکار</button>
               <button type="button" data-admin-jump="adminDepositsList">واریزی‌ها</button>
               <button type="button" data-admin-jump="adminWithdrawsList">برداشت‌ها</button>
+              <button type="button" data-admin-jump="adminCryptoDepositsList">واریز رمزارز</button>
+              <button type="button" data-admin-jump="adminUsersSearchInput">کاربران</button>
             </nav>
             <details class="quick-guide quick-guide-collapse">
               <summary>راهنمای پنل مدیریت</summary>
@@ -565,10 +565,8 @@
             </section>
 
             <section id="adminManualModeSection" class="admin-game-mode-section">
-              <div class="cards-box">
-              <div class="cards-box-head">
-                <h3 id="adminCreateTitle">ایجاد بازی دستی</h3>
-              </div>
+              <details class="cards-box simple-details admin-create-disclosure">
+              <summary id="adminCreateTitle">ایجاد بازی دستی</summary>
               <p id="adminCreateHint" class="hint">این بازی توسط ادمین ساخته و کنترل می‌شود؛ امکانات قبلی مدیریت بازی حفظ شده است.</p>
               <div class="action-form">
                 <div class="admin-grid-two">
@@ -606,7 +604,7 @@
                 </div>
                 <div id="adminCreateHintMsg" class="step-hint"></div>
               </div>
-            </div>
+            </details>
 
             <div class="cards-box mt-12">
               <div class="cards-box-head">
@@ -833,7 +831,7 @@
                 </div>
               </details>
 
-              <details class="accordion-item" open>
+              <details class="accordion-item">
                 <summary class="accordion-head">
                   <h3 id="adminDepositsTitle">واریزی‌های در انتظار</h3>
                   <span class="accordion-icon">▾</span>
@@ -1253,6 +1251,6 @@
     <div id="miniToast" class="mini-toast hidden" role="status" aria-live="polite"></div>
 
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <script src="./app.js?v=remaining-ux-v1&amp;automation=20261113&amp;crypto-history=20261113&amp;editor=20261114&amp;players=1&amp;numbering=1&amp;player=20261125results&amp;autopilot-control=20261209-maintenance&amp;lifecycle=20261211&amp;card-intervals=20261211&amp;tourna=20261214&amp;simple-wallet=3" type="module"></script>
+    <script src="./app.js?v=remaining-ux-v1&amp;automation=20261113&amp;crypto-history=20261113&amp;editor=20261114&amp;players=1&amp;numbering=1&amp;player=20261125results&amp;autopilot-control=20261209-maintenance&amp;lifecycle=20261211&amp;card-intervals=20261211&amp;tourna=20261214&amp;simple-wallet=3&amp;focus-cards-admin=1" type="module"></script>
   </body>
 </html>
