@@ -2238,6 +2238,7 @@ function drawGames(items) {
           <div class="kpi"><div class="label">Price per card</div><div class="value">${safeText(toman(price))}</div></div>
           <div class="kpi"><div class="label">Current prize</div><div class="value">${safeText(toman(g.prize_pool || 0))}</div></div>
         </div>
+        <div class="game-rule-brief"><strong>Win rule: </strong>${safeText(ruleMeta.label)}</div>
         <div class="game-hero-actions">
           <button type="button" class="small-btn primary open-btn" data-game-id="${gid}" data-action="${isLobby ? "buy" : "live"}">
             ${safeText(primaryLabel)}
@@ -5862,6 +5863,23 @@ async function prepareReceiptFileForUpload(file) {
 }
 
 
+// Keep the deposit ID across receipt-upload retries: never create a second
+// payment request merely because uploading its supporting receipt failed.
+// Unknown create responses intentionally fail closed until history is checked.
+let pendingBankDeposit = null;
+let pendingWithdrawRequest = null;
+
+async function existingDepositHasReceipt(depositId) {
+  try {
+    const history = await apiFetch("/mini-api/me/deposits?limit=100");
+    return (history?.items || []).some(row =>
+      Number(row?.id) === Number(depositId) && row?.receipt_uploaded === true
+    );
+  } catch (_) {
+    return false;
+  }
+}
+
 async function submitDepositWithReceipt() {
   const amount = parsePositiveInt(getVal("depositAmountInput"));
   const destination_id = getVal("depositDestinationSelect") || null;
@@ -5870,60 +5888,65 @@ async function submitDepositWithReceipt() {
 
   if (!amount || amount <= 0) throw new Error("Invalid deposit amount.");
   if (!destination_id) throw new Error("Select a destination card.");
+  if (!file) throw new Error("Choose a receipt photo before submitting this deposit.");
+  // This two-request API rejects files over 10 MiB even though its legacy
+  // error text says 50 MiB. Enforce the real per-route limit here.
+  if (Number(file.size || 0) > 10 * 1024 * 1024)
+    throw new Error("Receipt exceeds 10 MB. Choose a smaller file.");
 
-  if (file && Number(file.size || 0) > 50 * 1024 * 1024) {
-    throw new Error("The receipt file is too large. Maximum size is 50 MB.");
+  if (pendingBankDeposit &&
+      (pendingBankDeposit.amount !== amount ||
+       pendingBankDeposit.destination_id !== destination_id)) {
+    throw new Error("A previous deposit still needs attention. Keep the same amount and destination, and finish uploading the receipt for that request.");
   }
-
-  setHint("depositSubmitHint", "Submitting deposit...");
-
-  // اصل کار: ثبت واریزی. رسید فقط پیوست کمکی است.
-  const created = await apiFetch("/mini-api/deposits", {
-    method: "POST",
-    body: { amount, destination_id },
-  });
-
-  const depositId = Number(created?.id || 0);
-  if (!depositId || depositId <= 0) {
-    throw new Error("The deposit request was not created correctly.");
+  if (!pendingBankDeposit) {
+    pendingBankDeposit = { amount, destination_id, depositId: 0,
+                           creationStarted: false, uploadAttempted: false };
   }
-
-  let receiptUploaded = false;
-
-  if (file) {
+  if (!pendingBankDeposit.creationStarted) {
+    pendingBankDeposit.creationStarted = true;
+    setHint("depositSubmitHint", "Submitting deposit...");
+    let created;
     try {
-      setHint("depositSubmitHint", `Deposit #${depositId} Recorded. Attaching receipt...`);
-
-      const formData = new FormData();
-      formData.append("receipt", file, file.name || "receipt.jpg");
-
-      await apiFetch(`/mini-api/deposits/${depositId}/receipt`, {
-        method: "POST",
-        body: formData,
+      created = await apiFetch("/mini-api/deposits", {
+        method: "POST", body: { amount, destination_id },
       });
+    } catch (error) {
+      // The server might have committed before the response was lost.
+      throw new Error("Deposit creation status is unknown. Check deposit history before retrying to avoid duplicate requests.");
+    }
+    pendingBankDeposit.depositId = Number(created?.id || 0);
+  }
+  const depositId = pendingBankDeposit.depositId;
+  if (!depositId) throw new Error("Deposit reference is unknown. Check history; do not create another request.");
 
+  let receiptUploaded = pendingBankDeposit.uploadAttempted &&
+    await existingDepositHasReceipt(depositId);
+  if (!receiptUploaded) {
+    setHint("depositSubmitHint", "Uploading receipt for deposit #{id}...".replace("{id}", String(depositId)));
+    const formData = new FormData();
+    formData.append("receipt", file, file.name || "receipt.jpg");
+    pendingBankDeposit.uploadAttempted = true;
+    try {
+      await apiFetch(`/mini-api/deposits/${depositId}/receipt`, {
+        method: "POST", body: formData,
+      });
       receiptUploaded = true;
-    } catch (receiptErr) {
-      console.warn("Receipt upload failed but deposit was created:", receiptErr);
-      receiptUploaded = false;
+    } catch (error) {
+      receiptUploaded = await existingDepositHasReceipt(depositId);
+      if (!receiptUploaded) {
+        throw new Error("Deposit #{id} was created, but the receipt was not uploaded. Tap Submit again to retry ONLY this receipt.".replace("{id}", String(depositId)));
+      }
     }
   }
 
+  pendingBankDeposit = null;
   if (fileInput) fileInput.value = "";
   setVal("depositAmountInput", "");
-
-  if (typeof clearReceiptPreview === "function") {
-    clearReceiptPreview();
-  } else if (typeof safeClearReceiptPreview === "function") {
-    safeClearReceiptPreview();
-  }
-
-  if (receiptUploaded) {
-    setHint("depositSubmitHint", `Deposit #${depositId} Recorded successfully with the receipt attached. Awaiting admin review.`, "success");
-  } else {
-    setHint("depositSubmitHint", `Deposit #${depositId} Recorded and awaiting admin review. If no receipt is attached, the admin will check the bank balance.`, "success");
-  }
-
+  if (typeof clearReceiptPreview === "function") clearReceiptPreview();
+  else if (typeof safeClearReceiptPreview === "function") safeClearReceiptPreview();
+  setHint("depositSubmitHint",
+    "Deposit {id} and receipt submitted for review.".replace("{id}", String(toFaDigits(depositId))), "success");
   await Promise.allSettled([
     refreshWallet(),
     typeof refreshDepositHistory === "function" ? refreshDepositHistory() : Promise.resolve(),
@@ -5934,38 +5957,44 @@ async function submitDepositWithReceipt() {
 async function createWithdraw() {
   const amount = parsePositiveInt(getVal("withdrawAmountInput"));
   const full_name = getVal("withdrawFullNameInput");
-  const ibanRaw = toEnglishDigits(getVal("withdrawIbanInput")).replace(/\s+/g, "").toUpperCase();
+  const ibanRaw = toEnglishDigits(getVal("withdrawIbanInput")).replace(/\\s+/g, "").toUpperCase();
   const iban = ibanRaw || null;
-  const card_number = toEnglishDigits(getVal("withdrawCardInput")).replace(/\D/g, "").slice(0, 16);
-  const account_number_raw = toEnglishDigits(getVal("withdrawAccountInput")).replace(/[^\d]/g, "").slice(0, 20);
+  const card_number = toEnglishDigits(getVal("withdrawCardInput")).replace(/\\D/g, "").slice(0, 16);
+  const account_number_raw = toEnglishDigits(getVal("withdrawAccountInput")).replace(/[^\\d]/g, "").slice(0, 20);
   const account_number = account_number_raw || null;
 
-  if (!amount || amount <= 0) throw new Error("Invalid withdrawal amount.");
+  if (!amount || amount <= 0) throw new Error("Invalid withdraw amount.");
   if (!full_name) throw new Error("Full name is required.");
   if (card_number.length !== 16) throw new Error("Enter all 16 digits of your card number.");
 
-  setHint("withdrawSubmitHint", "Submitting...");
-
-  const res = await apiFetch("/mini-api/withdraws", {
-    method: "POST",
-    body: {
-      amount,
-      full_name,
-      iban,
-      card_number,
-      account_number,
-      idempotency_key: idem("withdraw"),
-    },
-  });
-
+  const signature = JSON.stringify({amount, full_name, iban, card_number, account_number});
+  if (pendingWithdrawRequest) {
+    throw new Error(pendingWithdrawRequest.signature === signature
+      ? "A previous withdrawal has an unknown outcome. Check history before making another request; this form will not resend automatically." : "Do not change withdrawal details while an earlier attempt is unresolved. Check your request history first.");
+  }
+  // The backend's idempotency mechanism is a recent-PENDING match, not a
+  // durable unique-key guarantee. A lost response must NEVER auto-retry.
+  pendingWithdrawRequest = {signature, key: idem("withdraw")};
+  setHint("withdrawSubmitHint", "Submitting withdrawal...");
+  let res;
+  try {
+    res = await apiFetch("/mini-api/withdraws", {
+      method: "POST",
+      body: {amount, full_name, iban, card_number, account_number,
+             idempotency_key: pendingWithdrawRequest.key},
+    });
+  } catch (error) {
+    throw new Error("Withdrawal status is unknown. Check withdrawal history before retrying; do not make a new request.");
+  }
+  pendingWithdrawRequest = null;
   setVal("withdrawAmountInput", "");
   setVal("withdrawFullNameInput", "");
   setVal("withdrawIbanInput", "");
   setVal("withdrawCardInput", "");
   setVal("withdrawAccountInput", "");
   renderWithdrawPreview();
-
-  setHint("withdrawSubmitHint", `Withdrawal request #${res.id} recorded.`, "success");
+  setHint("withdrawSubmitHint",
+    "Withdrawal request {id} recorded for review.".replace("{id}", String(toFaDigits(res.id))), "success");
   await refreshWallet();
 }
 
