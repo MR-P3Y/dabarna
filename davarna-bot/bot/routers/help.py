@@ -3,11 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery
+from aiogram.types import CallbackQuery, Message
+from aiogram.filters import Command
 
 from bot.keyboards.help import help_menu_kb, help_topic_kb
 from bot.services.telegram_safe import safe_edit_or_send
 from bot.services.ui import panel
+from bot.services.public_rules import RULES_TEXT, TUTORIAL_TEXT
 from bot.services.user_forum_navigation import group_guide_text
 
 router = Router()
@@ -37,7 +39,7 @@ BASE_TOPICS: list[HelpTopic] = [
             "۲) برای خرید کارت، اول وارد «🛒 خرید کارت» شو و بازی را انتخاب کن.\n"
             "۳) برای دیدن جریان بازی، وارد «🎮 بازی‌های فعال» شو.\n"
             "۴) کارت‌های خریداری‌شده‌ات را از «🃏 کارت‌های من» ببین.\n"
-            "۵) موجودی، واریز و برداشت را از «💰 کیف پول» مدیریت کن."
+            "۵) موجودی، واریز و برداشت را از «💰 کیف پول» مدیریت کن. برای آموزش نسخه جدید، «آموزش کامل» را باز کن."
         ),
     ),
     HelpTopic(
@@ -69,8 +71,8 @@ BASE_TOPICS: list[HelpTopic] = [
         body=(
             "• ابتدا آخرین بازی‌های تو نمایش داده می‌شود.\n"
             "• با انتخاب هر بازی، کارت‌هایت با علامت ✅ برای عددهای اعلام‌شده دیده می‌شوند.\n"
-            "• بازی‌های پایان‌یافته بعد از ۴۸ ساعت بایگانی می‌شوند تا لیست شلوغ نشود.\n"
-            "• برای هر کارت می‌توانی به‌روزرسانی انجام بدهی."
+            "• فهرست خصوصی ربات بازی‌های پایان‌یافته را پس از ۴۸ ساعت از نمایش جاری خارج می‌کند؛ در مینی‌اپ تاریخچه خرید و بردها را جداگانه ببین.\n"
+            "• در مینی‌اپ حالت تمرکز خطی و پرکردنی، آخرین عدد، انتخاب کارت و پیشرفت را نشان می‌دهد. پیام همگام‌سازی را بررسی کن."
         ),
     ),
     HelpTopic(
@@ -89,10 +91,10 @@ BASE_TOPICS: list[HelpTopic] = [
         button="📥 راهنمای واریز",
         title="واریز",
         body=(
-            "• مبلغ واریز را به تومان ثبت کن و رسید را ارسال کن.\n"
+            "• برای واریز بانکی مبلغ و مقصد را بررسی و رسید را خصوصی ارسال کن. برای رمزارز فقط اطلاعات فاکتور جاری را استفاده کن.\n"
             "• درخواست واریز به‌صورت پیام جدا برای ادمین ارسال می‌شود.\n"
             "• بعد از تایید ادمین، وضعیت واریز در ربات به‌روزرسانی می‌شود.\n"
-            "• برای جلوگیری از خطای انسانی، کنترل رسید تکراری فعال است."
+            "• اگر وضعیت ثبت نامشخص است، درخواست را دوباره ثبت نکن؛ با شناسه آن پیگیری کن."
         ),
     ),
     HelpTopic(
@@ -102,30 +104,21 @@ BASE_TOPICS: list[HelpTopic] = [
         body=(
             "• مبلغ برداشت باید کمتر یا مساوی موجودی کیف پولت باشد.\n"
             "• بعد از ثبت درخواست، پیام آن برای ادمین ارسال می‌شود.\n"
-            "• پس از تایید ادمین، مبلغ از کیف پول کسر و نتیجه برایت ارسال می‌شود.\n"
+            "• پس از تأیید، مبلغ از کیف پول کسر می‌شود؛ وضعیت پرداخت‌شده را جداگانه پیگیری کن.\n"
             "• وضعیت درخواست را از همین بخش پیگیری کن."
         ),
     ),
     HelpTopic(
         key="rules",
-        button="🏁 قوانین برد",
-        title="قوانین برد",
-        body=(
-            "قانون هر بازی در بخش «بازی‌های فعال» مشخص می‌شود.\n\n"
-            "🎯 بازی خطی (کارت جدید ۱۵عددی، ۳ ردیف × ۹ ستون):\n"
-            "• تورنا: اعلام هر ۳ عدد از یک ردیف؛ سهم جایزه طبق تقسیم همین بازی.\n"
-            "• برد خطی: اعلام تمام ۵ عدد یک ردیف؛ سهم جایزه طبق تقسیم همین بازی.\n\n"
-            "🏆 پرکردنی (کارت جدید ۱۵عددی):\n"
-            "• برد فقط پس از اعلام هر ۱۵ عدد کارت؛ تمام صندوق جایزه برای برد نهایی است.\n"
-            "• پرکردنی تورنا یا جایزه میانی ندارد.\n\n"
-            "🃏 بازی‌های قدیمی (کارت ۲۰عددی، ۴ ردیف × ۵ ستون):\n"
-            "• تورنا: تکمیل یک ستون ۴عددی؛ برد تمام: تکمیل یک ردیف ۵عددی.\n"
-            "• بازی‌های قدیمی با قوانین زمان ایجاد خود ادامه پیدا می‌کنند.\n\n"
-            "• شروع خودکار پس از احراز شرایط و تأیید سیستم انجام می‌شود.\n"
-            "• کمیسیون هر بازی هنگام ایجاد ثابت می‌شود؛ ۱۰٪ فقط مقدار پیش‌فرض است.\n"
-            "• صندوق جایزه = فروش کارت‌ها منهای کمیسیون همان بازی.\n"
-            "• اعداد اعلام‌شده روی کارت با ✅ مشخص می‌شوند."
-        ),
+        button="📖 قوانین کامل",
+        title="قوانین کامل بازی",
+        body=RULES_TEXT,
+    ),
+    HelpTopic(
+        key="tutorial",
+        button="📚 آموزش کامل مینی‌اپ و ربات",
+        title="آموزش کامل",
+        body=TUTORIAL_TEXT,
     ),
 ]
 
@@ -160,7 +153,7 @@ def _help_home_text(is_admin: bool) -> str:
         "• بازی‌های فعال",
         "• کارت‌های من",
         "• کیف پول، واریز و برداشت",
-        "• قوانین برد",
+        "• قوانین کامل و آموزش مینی‌اپ",
     ]
     if is_admin:
         body_lines.append("• راهنمای اختصاصی ادمین")
@@ -168,7 +161,7 @@ def _help_home_text(is_admin: bool) -> str:
     return panel("راهنمای ربات", "\n".join(body_lines))
 
 
-@router.callback_query(F.data == "menu:help")
+@router.callback_query(F.data == "menu:help", F.message.chat.type == "private")
 async def help_page(cq: CallbackQuery, is_admin: bool = False):
     topics = _topics_for_user(is_admin)
     topic_buttons = [(topic.key, topic.button) for topic in topics]
@@ -182,7 +175,7 @@ async def help_page(cq: CallbackQuery, is_admin: bool = False):
     await cq.answer()
 
 
-@router.callback_query(F.data.startswith("help:topic:"))
+@router.callback_query(F.data.startswith("help:topic:"), F.message.chat.type == "private")
 async def help_topic_page(cq: CallbackQuery, is_admin: bool = False):
     key = (cq.data or "").split(":", 2)[-1].strip().lower()
 
@@ -210,3 +203,10 @@ async def help_topic_page(cq: CallbackQuery, is_admin: bool = False):
         parse_mode="HTML",
     )
     await cq.answer()
+
+
+@router.message(Command("rules"), F.chat.type == "private")
+async def rules_command(m: Message):
+    await m.answer(panel("قوانین کامل بازی", RULES_TEXT),
+                   reply_markup=help_topic_kb(prev_key=None, next_key="tutorial"),
+                   parse_mode="HTML")
