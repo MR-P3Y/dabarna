@@ -15,7 +15,7 @@ const server = http.createServer((req,res) => {
   if (["app.js","app.en.js"].includes(name)) {
     body = body.toString().replace("boot().catch((err) => {","Promise.resolve().catch((err) => {")
       .replace("  let authOk = false;","  hideSplash(); return;\n  let authOk = false;")
-      + "\nwindow.qa={boot,state,refreshCards,enterCardFocus,switchToView,handleMiniSocketMessage,openLiveGame,openHistoryModalForGame,openAdminWinnerCardModal,showAdminWinnerPopup,renderAdminAutopilotConfig};";
+      + "\nwindow.qa={boot,state,refreshCards,enterCardFocus,switchToView,handleMiniSocketMessage,openLiveGame,openHistoryModalForGame,openAdminWinnerCardModal,showAdminWinnerPopup,renderAdminAutopilotConfig,showAdminWorkspace,syncAdminWorkspaceAccess,jumpToAdminSectionV2};";
   }
   res.end(body);
 });
@@ -194,6 +194,41 @@ try {
       assert.deepEqual(await Promise.all(["LOW","MEDIUM","HIGH"].map(level =>
         page.locator(`#autopilotDrawInterval_${level}`).inputValue())),["1","6","15"]);
       assert.deepEqual(await page.locator("#adminAutoDrawInterval option").evaluateAll(options => options.map(o=>o.value)),speeds);
+      // Workspace selection must not change authorization or remove existing controls.
+      await page.evaluate(() => {
+        qa.state.admin.enabled = true;
+        qa.state.admin.canManageSuperSettings = false;
+        qa.switchToView("admin");
+      });
+      const selectedWorkspace = () => page.locator("#adminWorkspaceNav button[aria-pressed=true]").getAttribute("data-admin-category");
+      const checkWorkspace = async expected => {
+        assert.equal(await selectedWorkspace(),expected);
+        const visibleGroups = await page.locator("[data-admin-workspace]:not([hidden])").evaluateAll(nodes => [...new Set(nodes.map(n => n.dataset.adminWorkspace))]);
+        assert.deepEqual(visibleGroups,[expected]);
+      };
+      await checkWorkspace("overview");
+      assert.equal(await page.locator('[data-admin-category="super"]').isVisible(),false);
+      assert.equal(await page.evaluate(() => qa.showAdminWorkspace("super")),false);
+      for (const category of ["games","finance","users","monitoring","overview"]) {
+        await page.locator('[data-admin-category="'+category+'"]').click();
+        await checkWorkspace(category);
+      }
+      await page.evaluate(() => qa.jumpToAdminSectionV2("adminWithdrawsList"));
+      await checkWorkspace("finance");
+      assert.equal(await page.locator("details:has(#adminWithdrawsList)").getAttribute("open"),"");
+      await page.evaluate(() => {
+        qa.state.admin.canManageSuperSettings = true;
+        qa.syncAdminWorkspaceAccess();
+      });
+      await page.locator('[data-admin-category="super"]').click();
+      await checkWorkspace("super");
+      await page.evaluate(() => {
+        qa.state.admin.canManageSuperSettings = false;
+        qa.syncAdminWorkspaceAccess();
+      });
+      await checkWorkspace("overview");
+      assert.equal(await page.locator("#superAdminSection").isVisible(),false);
+      await page.evaluate(() => qa.switchToView("cards",{skipCardsRefresh:true}));
       assert.deepEqual(errors,[]);
       console.log(`PASS ${language}: active cards, refresh, focus WebSocket, theme, history, winner grid and mismatch rejection`);
     } finally { await page.close(); }
