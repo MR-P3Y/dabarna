@@ -1123,7 +1123,7 @@ async def admin_games_close_lobby(
                 f"🃏 تعداد کارت فروخته‌شده: <b>{purchases.get('cards_sold', 0)}</b>\n"
                 f"💰 مبلغ فروش: <b>{g.get('sold_amount')}</b>\n\n"
                 "علت کنسل بازی را در یک پیام بنویس.\n"
-                "همین متن همراه مبلغ برگشتی برای خریداران ارسال می‌شود.",
+                "این علت در تاپیک عمومی بازی و نتایج منتشر می‌شود و برای خریداران نیز ارسال می‌شود؛ اطلاعات شخصی یا بانکی ننویسید.",
             ),
             parse_mode="HTML",
             reply_markup=admin_game_close_reason_kb(game_id=game_id, status=status, offset=offset),

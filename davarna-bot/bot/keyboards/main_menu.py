@@ -16,7 +16,7 @@ def main_menu_kb(
 
     kb.button(text="💰 کیف پول", callback_data="menu:wallet")
 
-    kb.button(text="ℹ️ راهنما", callback_data="menu:help")
+    kb.button(text="📖 قوانین و آموزش", callback_data="menu:help")
 
     can_finance = bool(is_super_admin or is_finance_admin or is_user_admin or (is_admin and not (is_game_admin or is_finance_admin or is_user_admin)))
     can_games = bool(is_super_admin or is_game_admin or is_user_admin or (is_admin and not (is_game_admin or is_finance_admin or is_user_admin)))

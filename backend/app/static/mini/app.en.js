@@ -369,7 +369,7 @@ const UI_TEXT = {
   adminCallLabel: "Number to call",
   adminUndoBtn: "Undo last number",
   adminStartBtn: "Start game",
-  adminCancelReasonLabel: "Lobby cancellation reason",
+  adminCancelReasonLabel: "Public cancellation reason (no personal data)",
   adminCloseLobbyBtn: "Cancel game before start",
   adminLiveLinkLabel: "Live stream link",
   adminSetLiveBtn: "Save live stream link",
@@ -6551,7 +6551,7 @@ function canCloseSystemLobby(game) {
 async function closeSystemLobby(gid) {
   const game = systemGameClockRows.find(row => Number(row.id) === gid);
   if (!canCloseSystemLobby(game) || systemLobbyClosePending.has(gid)) return;
-  const rawReason = window.prompt("Enter the reason for cancelling automatic game #" + gid + ":");
+  const rawReason = window.prompt("Public reason for cancelling automatic game #" + gid + " (posted to group; no personal data):");
   if (rawReason == null) return;
   const reason = rawReason.trim();
   if (reason.length < 3 || reason.length > 200) {

@@ -366,7 +366,7 @@ const UI_TEXT = {
   adminCallLabel: "عدد برای اعلام",
   adminUndoBtn: "حذف آخرین عدد",
   adminStartBtn: "شروع بازی",
-  adminCancelReasonLabel: "علت لغو لابی",
+  adminCancelReasonLabel: "علت عمومی لغو لابی (بدون اطلاعات شخصی)",
   adminCloseLobbyBtn: "لغو بازی قبل از شروع",
   adminLiveLinkLabel: "لینک پخش زنده",
   adminSetLiveBtn: "ثبت لینک لایو",
@@ -6551,7 +6551,7 @@ function canCloseSystemLobby(game) {
 async function closeSystemLobby(gid) {
   const game = systemGameClockRows.find(row => Number(row.id) === gid);
   if (!canCloseSystemLobby(game) || systemLobbyClosePending.has(gid)) return;
-  const rawReason = window.prompt("علت لغو بازی خودکار #" + gid + " را وارد کنید:");
+  const rawReason = window.prompt("علت عمومی لغو بازی خودکار #" + gid + " (در گروه منتشر می‌شود؛ بدون اطلاعات شخصی):");
   if (rawReason == null) return;
   const reason = rawReason.trim();
   if (reason.length < 3 || reason.length > 200) {

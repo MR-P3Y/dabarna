@@ -1,0 +1,21 @@
+name: Telegram public rules and cancellation contracts
+on:
+  pull_request:
+    branches:
+      - release/davarna-v1-candidate-20261109
+permissions:
+  contents: read
+jobs:
+  public-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m py_compile davarna-bot/bot/services/public_rules.py davarna-bot/bot/services/user_forum_navigation.py davarna-bot/bot/routers/help.py davarna-bot/bot/routers/admin_games.py davarna-bot/bot/keyboards/main_menu.py davarna-bot/bot/main.py davarna-bot/bot/workers/notifier.py
+          python dev/qa/telegram-rules-notices-test.py
+          node --check backend/app/static/mini/app.js
+          node --check backend/app/static/mini/app.en.js
