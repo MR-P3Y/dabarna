@@ -7,6 +7,7 @@ import json
 import os
 import re
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -142,8 +143,9 @@ def bot_queue_ready(cid):
     deadline=time.monotonic()+90
     while time.monotonic()<deadline:
         require(prior.healthy(ins(cid)),"Bot stopped or became unhealthy")
-        logs=dock("logs","--tail","250",cid)
-        require(b"notifier: loop iteration failed" not in logs,"new notifier reported loop failure; inspect logs privately")
+        logs=subprocess.run(["docker","logs","--tail","250",cid],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=15)
+        require(logs.returncode==0,"cannot inspect new Bot logs")
+        require(b"notifier: loop iteration failed" not in logs.stdout,"new notifier reported loop failure; inspect logs privately")
         try:
             dock("exec",cid,"python","-c",code)
             print("PASS: persistent production outbox initialized; no test message sent",flush=True)
