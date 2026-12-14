@@ -2235,6 +2235,7 @@ function drawGames(items) {
           <div class="kpi"><div class="label">قیمت هر کارت</div><div class="value">${safeText(toman(price))}</div></div>
           <div class="kpi"><div class="label">جایزه فعلی</div><div class="value">${safeText(toman(g.prize_pool || 0))}</div></div>
         </div>
+        <div class="game-rule-brief"><strong>قانون برد: </strong>${safeText(ruleMeta.label)}</div>
         <div class="game-hero-actions">
           <button type="button" class="small-btn primary open-btn" data-game-id="${gid}" data-action="${isLobby ? "buy" : "live"}">
             ${safeText(primaryLabel)}
@@ -5862,6 +5863,23 @@ async function prepareReceiptFileForUpload(file) {
 }
 
 
+// Keep the deposit ID across receipt-upload retries: never create a second
+// payment request merely because uploading its supporting receipt failed.
+// Unknown create responses intentionally fail closed until history is checked.
+let pendingBankDeposit = null;
+let pendingWithdrawRequest = null;
+
+async function existingDepositHasReceipt(depositId) {
+  try {
+    const history = await apiFetch("/mini-api/me/deposits?limit=100");
+    return (history?.items || []).some(row =>
+      Number(row?.id) === Number(depositId) && row?.receipt_uploaded === true
+    );
+  } catch (_) {
+    return false;
+  }
+}
+
 async function submitDepositWithReceipt() {
   const amount = parsePositiveInt(getVal("depositAmountInput"));
   const destination_id = getVal("depositDestinationSelect") || null;
@@ -5870,60 +5888,65 @@ async function submitDepositWithReceipt() {
 
   if (!amount || amount <= 0) throw new Error("مبلغ واریز نامعتبر است.");
   if (!destination_id) throw new Error("کارت مقصد را انتخاب کنید.");
+  if (!file) throw new Error("برای ثبت واریز، ابتدا عکس رسید را انتخاب کنید.");
+  // This two-request API rejects files over 10 MiB even though its legacy
+  // error text says 50 MiB. Enforce the real per-route limit here.
+  if (Number(file.size || 0) > 10 * 1024 * 1024)
+    throw new Error("حجم رسید بیشتر از ۱۰ مگابایت است. عکس کوچک‌تری انتخاب کنید.");
 
-  if (file && Number(file.size || 0) > 50 * 1024 * 1024) {
-    throw new Error("حجم فایل رسید زیاد است. حداکثر ۵۰ مگابایت قابل ارسال است.");
+  if (pendingBankDeposit &&
+      (pendingBankDeposit.amount !== amount ||
+       pendingBankDeposit.destination_id !== destination_id)) {
+    throw new Error("درخواست قبلی هنوز در حال پیگیری است. مبلغ و کارت مقصد را تغییر ندهید؛ ابتدا رسید همان درخواست را ارسال کنید.");
   }
-
-  setHint("depositSubmitHint", "در حال ثبت واریزی...");
-
-  // اصل کار: ثبت واریزی. رسید فقط پیوست کمکی است.
-  const created = await apiFetch("/mini-api/deposits", {
-    method: "POST",
-    body: { amount, destination_id },
-  });
-
-  const depositId = Number(created?.id || 0);
-  if (!depositId || depositId <= 0) {
-    throw new Error("درخواست واریز به‌درستی ایجاد نشد.");
+  if (!pendingBankDeposit) {
+    pendingBankDeposit = { amount, destination_id, depositId: 0,
+                           creationStarted: false, uploadAttempted: false };
   }
-
-  let receiptUploaded = false;
-
-  if (file) {
+  if (!pendingBankDeposit.creationStarted) {
+    pendingBankDeposit.creationStarted = true;
+    setHint("depositSubmitHint", "در حال ثبت واریزی...");
+    let created;
     try {
-      setHint("depositSubmitHint", `واریزی #${depositId} ثبت شد. در حال پیوست رسید...`);
-
-      const formData = new FormData();
-      formData.append("receipt", file, file.name || "receipt.jpg");
-
-      await apiFetch(`/mini-api/deposits/${depositId}/receipt`, {
-        method: "POST",
-        body: formData,
+      created = await apiFetch("/mini-api/deposits", {
+        method: "POST", body: { amount, destination_id },
       });
+    } catch (error) {
+      // The server might have committed before the response was lost.
+      throw new Error("وضعیت ثبت واریز مشخص نیست. پیش از تلاش دوباره، «پیگیری و تاریخچه پول» را بررسی کنید تا درخواست تکراری ثبت نشود.");
+    }
+    pendingBankDeposit.depositId = Number(created?.id || 0);
+  }
+  const depositId = pendingBankDeposit.depositId;
+  if (!depositId) throw new Error("شناسه درخواست واریز مشخص نیست. تاریخچه را بررسی کنید و درخواست تازه ثبت نکنید.");
 
+  let receiptUploaded = pendingBankDeposit.uploadAttempted &&
+    await existingDepositHasReceipt(depositId);
+  if (!receiptUploaded) {
+    setHint("depositSubmitHint", "در حال ارسال رسید برای درخواست #{id}...".replace("{id}", String(depositId)));
+    const formData = new FormData();
+    formData.append("receipt", file, file.name || "receipt.jpg");
+    pendingBankDeposit.uploadAttempted = true;
+    try {
+      await apiFetch(`/mini-api/deposits/${depositId}/receipt`, {
+        method: "POST", body: formData,
+      });
       receiptUploaded = true;
-    } catch (receiptErr) {
-      console.warn("Receipt upload failed but deposit was created:", receiptErr);
-      receiptUploaded = false;
+    } catch (error) {
+      receiptUploaded = await existingDepositHasReceipt(depositId);
+      if (!receiptUploaded) {
+        throw new Error("درخواست واریز #{id} ساخته شده، ولی رسید ارسال نشده است. همین دکمه را دوباره بزنید تا فقط رسید همان درخواست ارسال شود.".replace("{id}", String(depositId)));
+      }
     }
   }
 
+  pendingBankDeposit = null;
   if (fileInput) fileInput.value = "";
   setVal("depositAmountInput", "");
-
-  if (typeof clearReceiptPreview === "function") {
-    clearReceiptPreview();
-  } else if (typeof safeClearReceiptPreview === "function") {
-    safeClearReceiptPreview();
-  }
-
-  if (receiptUploaded) {
-    setHint("depositSubmitHint", `درخواست ${toFaDigits(depositId)} و عکس رسید ثبت شد. در انتظار بررسی.`, "success");
-  } else {
-    setHint("depositSubmitHint", `درخواست ${toFaDigits(depositId)} ثبت شد. رسید به آن پیوست نشد. وضعیت را در «پیگیری و تاریخچه پول» ببینید.`, "success");
-  }
-
+  if (typeof clearReceiptPreview === "function") clearReceiptPreview();
+  else if (typeof safeClearReceiptPreview === "function") safeClearReceiptPreview();
+  setHint("depositSubmitHint",
+    "درخواست {id} و عکس رسید ثبت شد. در انتظار بررسی.".replace("{id}", String(toFaDigits(depositId))), "success");
   await Promise.allSettled([
     refreshWallet(),
     typeof refreshDepositHistory === "function" ? refreshDepositHistory() : Promise.resolve(),
@@ -5934,38 +5957,44 @@ async function submitDepositWithReceipt() {
 async function createWithdraw() {
   const amount = parsePositiveInt(getVal("withdrawAmountInput"));
   const full_name = getVal("withdrawFullNameInput");
-  const ibanRaw = toEnglishDigits(getVal("withdrawIbanInput")).replace(/\s+/g, "").toUpperCase();
+  const ibanRaw = toEnglishDigits(getVal("withdrawIbanInput")).replace(/\\s+/g, "").toUpperCase();
   const iban = ibanRaw || null;
-  const card_number = toEnglishDigits(getVal("withdrawCardInput")).replace(/\D/g, "").slice(0, 16);
-  const account_number_raw = toEnglishDigits(getVal("withdrawAccountInput")).replace(/[^\d]/g, "").slice(0, 20);
+  const card_number = toEnglishDigits(getVal("withdrawCardInput")).replace(/\\D/g, "").slice(0, 16);
+  const account_number_raw = toEnglishDigits(getVal("withdrawAccountInput")).replace(/[^\\d]/g, "").slice(0, 20);
   const account_number = account_number_raw || null;
 
   if (!amount || amount <= 0) throw new Error("مبلغ برداشت نامعتبر است.");
   if (!full_name) throw new Error("نام و نام خانوادگی الزامی است.");
   if (card_number.length !== 16) throw new Error("شماره کارت را کامل بنویسید. ۱۶ رقم است.");
 
-  setHint("withdrawSubmitHint", "در حال ثبت...");
-
-  const res = await apiFetch("/mini-api/withdraws", {
-    method: "POST",
-    body: {
-      amount,
-      full_name,
-      iban,
-      card_number,
-      account_number,
-      idempotency_key: idem("withdraw"),
-    },
-  });
-
+  const signature = JSON.stringify({amount, full_name, iban, card_number, account_number});
+  if (pendingWithdrawRequest) {
+    throw new Error(pendingWithdrawRequest.signature === signature
+      ? "یک درخواست برداشت با نتیجه نامشخص وجود دارد. ابتدا تاریخچه را بررسی کنید؛ ارسال مجدد از این فرم مسدود است." : "اطلاعات برداشت را در حین بررسی درخواست قبلی تغییر ندهید. ابتدا وضعیت درخواست قبلی را بررسی کنید.");
+  }
+  // The backend's idempotency mechanism is a recent-PENDING match, not a
+  // durable unique-key guarantee. A lost response must NEVER auto-retry.
+  pendingWithdrawRequest = {signature, key: idem("withdraw")};
+  setHint("withdrawSubmitHint", "در حال ثبت برداشت...");
+  let res;
+  try {
+    res = await apiFetch("/mini-api/withdraws", {
+      method: "POST",
+      body: {amount, full_name, iban, card_number, account_number,
+             idempotency_key: pendingWithdrawRequest.key},
+    });
+  } catch (error) {
+    throw new Error("وضعیت ثبت برداشت مشخص نیست. پیش از تلاش دوباره، تاریخچه برداشت را بررسی کنید؛ درخواست تازه نفرستید.");
+  }
+  pendingWithdrawRequest = null;
   setVal("withdrawAmountInput", "");
   setVal("withdrawFullNameInput", "");
   setVal("withdrawIbanInput", "");
   setVal("withdrawCardInput", "");
   setVal("withdrawAccountInput", "");
   renderWithdrawPreview();
-
-  setHint("withdrawSubmitHint", `درخواست ${toFaDigits(res.id)} ثبت شد. در انتظار بررسی.`, "success");
+  setHint("withdrawSubmitHint",
+    "درخواست {id} ثبت شد. در انتظار بررسی.".replace("{id}", String(toFaDigits(res.id))), "success");
   await refreshWallet();
 }
 
