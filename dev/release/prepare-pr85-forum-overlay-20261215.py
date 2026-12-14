@@ -100,7 +100,7 @@ def bot_provenance(current):
 
 
 def normalized(data):
-    return data.replace(b"\\r\\n",b"\\n")
+    return data.replace(b"\r\n",b"\n")
 
 
 def audit_bot_file(src,dst,live,base,feature,recorded):
