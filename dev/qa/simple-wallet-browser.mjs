@@ -62,7 +62,10 @@ try {
           return route.fulfill({json:{id:123}});
         }
         const json = url.pathname.endsWith("/snapshot") ? {game:running,last_event_id:8,my_cards:[],
-          state:{...running,called_numbers:[4,6],last_number:6,live_tourna:[{alias:"Al•••",card:12}]}} : {items:[]};
+          state:{...running,called_numbers:[4,6],last_number:6,live_tourna:[{alias:"Al•••",card:12}]}}
+          : url.pathname === "/mini-api/deposit-destinations"
+            ? {items:[{id:"fixture",title:"Test",card_number:"1111222233334444"}]}
+            : {items:[]};
         return route.fulfill({json});
       });
       await page.goto(origin+"/mini/"+(fa ? "index.html" : "en.html"));
