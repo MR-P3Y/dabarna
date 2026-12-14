@@ -148,13 +148,12 @@ def require_quiet_games():
     rows = release.sql("""
         SELECT COUNT(*) FROM games g WHERE g.status='RUNNING' OR (
             g.status='LOBBY' AND (
-                EXISTS (SELECT 1 FROM game_cards c WHERE c.game_id=g.id) OR
-                g.scheduled_start_at <= UTC_TIMESTAMP() + INTERVAL 3 MINUTE
+                g.autopilot_ready_at IS NOT NULL OR g.scheduled_start_at <= UTC_TIMESTAMP() + INTERVAL 3 MINUTE
             )
         );
         SELECT COUNT(*) FROM game_auto_draws WHERE status='RUNNING';
     """)
-    require(rows == ["0", "0"], "a running game or a lobby with cards or an imminent start is present")
+    require(rows == ["0", "0"], "a running, ready or imminently scheduled game is present")
 
 
 def guarded_assets(journal, manifest):
@@ -197,11 +196,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ref", required=True)
     parser.add_argument("--mode", required=True, choices=["prepare", "deploy", "rollback"])
+    parser.add_argument("--staged-ref", help="reuse a staged ancestor with identical application files")
     args = parser.parse_args()
     require(os.geteuid() == 0 and args.ref == stage.run("git", "rev-parse", "HEAD").decode().strip(),
             "run from the pinned root checkout")
     stage.run("git", "diff-index", "--quiet", "HEAD", "--")
-    work = Path(f"/root/davarna-live-tourna-{args.ref[:12]}")
+    staging_ref = args.staged_ref or args.ref
+    if args.staged_ref:
+        require(args.mode != "prepare" and len(staging_ref) == 40 and staging_ref.isalnum(),
+                "invalid prior staging ref")
+        stage.run("git", "merge-base", "--is-ancestor", staging_ref, args.ref)
+        stage.run("git", "diff", "--quiet", staging_ref, args.ref, "--", "backend/app")
+    work = Path(f"/root/davarna-live-tourna-{staging_ref[:12]}")
     release.WORK = work
     os.umask(0o077)
     with open("/root/davarna-release.lock", "a") as lock:
@@ -210,7 +216,7 @@ def main():
         manifest = json.loads(release.private_file(PR77).read_text())
         if args.mode == "rollback":
             journal = json.loads(release.private_file(work / "cutover.json").read_text())
-            require(journal["phase"] == "DEPLOYED" and journal["ref"] == args.ref, "no completed release to roll back")
+            require(journal["phase"] == "DEPLOYED" and journal["ref"] == staging_ref, "no completed release to roll back")
             guarded_assets(journal, manifest)
             rollback(journal)
             return
@@ -227,7 +233,7 @@ def main():
             return
 
         journal = json.loads(release.private_file(work / "cutover.json").read_text())
-        require(journal["ref"] == args.ref and journal["phase"] == "STAGED", "staging is not complete")
+        require(journal["ref"] == staging_ref and journal["phase"] == "STAGED", "staging is not complete")
         guarded_assets(journal, manifest)
         for role, t in journal["targets"].items():
             old = originals[role]
@@ -244,6 +250,8 @@ def main():
             for role in ROLES:
                 t = journal["targets"][role]
                 release.stop(t["old"], role, require_clean=True)
+                if role == "core":
+                    require_quiet_games()
                 docker("rename", t["old"], t["backup"])
                 docker("rename", t["new"], t["name"])
                 docker("start", t["new"])
