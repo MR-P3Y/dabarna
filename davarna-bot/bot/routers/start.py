@@ -1,5 +1,8 @@
 from aiogram import F, Router
-from aiogram.filters import CommandStart
+from aiogram.filters import CommandStart, CommandObject
+from aiogram.types import WebAppInfo
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+import re
 from aiogram.types import Message
 
 from bot.keyboards.join_gate import join_gate_action_kb
@@ -16,6 +19,7 @@ router = Router()
 async def start(
     m: Message,
     tg_user_id: int,
+    command: CommandObject,
     is_admin: bool = False,
     is_super_admin: bool = False,
     is_game_admin: bool = False,
@@ -46,6 +50,19 @@ async def start(
                     parse_mode="HTML",
                 )
                 return
+
+    # Telegram web_app buttons are private-chat only. Keep the existing join
+    # gate above this branch; the Mini App independently authenticates the user.
+    match = re.fullmatch(r"game_([1-9][0-9]{0,15})", command.args or "")
+    if match and int(match.group(1)) <= 9007199254740991:
+        gid = int(match.group(1))
+        kb = InlineKeyboardBuilder()
+        kb.button(text="📱 مشاهده جزئیات بازی", web_app=WebAppInfo(url=f"https://davarna.peymoonnet.de/mini/?game_id={gid}"))
+        kb.button(text="⬅️ منوی اصلی", callback_data="nav:menu")
+        kb.adjust(1)
+        await m.answer(panel("جزئیات بازی", "برای مشاهده وضعیت ثبت‌شده بازی، مینی‌اپ را باز کنید."),
+                       reply_markup=kb.as_markup(), parse_mode="HTML")
+        return
 
     text = panel(
         "به دبرنای طوفان خوش اومدی",

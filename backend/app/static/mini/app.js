@@ -3257,6 +3257,25 @@ async function syncAutoLiveGame(gameItems, isCurrent) {
   renderLiveSnapshot(snapshot, gid, { select: true });
 }
 
+async function openForumGameLink(raw) {
+  const value = String(raw || "");
+  const gid = /^[1-9][0-9]{0,15}$/.test(value) ? Number(value) : 0;
+  if (!state.authReady || !Number.isSafeInteger(gid) || gid <= 0) return false;
+  const account = state.currentUserId;
+  const snapshot = await apiFetch(`/mini-api/games/${gid}/snapshot?events_limit=${LIVE_EVENTS_LIMIT}`);
+  if (account !== state.currentUserId || !state.authReady) return false;
+  if (Number(snapshot?.game?.id) !== gid) throw new Error("Game identity mismatch");
+  switchToView("games");
+  if (isTerminalLiveStatus(liveStatus(snapshot))) {
+    await openHistoryModalForGame(gid, {source:"forum"});
+    return true;
+  }
+  if (!renderLiveSnapshot(snapshot,gid,{select:true,hydrateAdmin:true,startPolling:true})) {
+    throw new Error("Game details unavailable");
+  }
+  return true;
+}
+
 async function openLiveGame(gameId, options = {}) {
   const gid = Number(gameId);
   const openSerial = ++liveOpenSerial;
@@ -4114,11 +4133,15 @@ async function openHistoryModalForGame(gameId, { cardId = 0, source = "history" 
     const colWinnerSet = new Set((st.col_winner_card_ids || []).map((x) => Number(x)));
     const gameRule = String(st.game_rule || snapshot?.game?.game_rule || "LEGACY").toUpperCase();
 
-    titleEl.textContent = source === "wins" ? `جزئیات برد بازی ${gameDisplayRef(gid)}` : `جزئیات کارت‌های بازی ${gameDisplayRef(gid)}`;
+    titleEl.textContent = source === "forum" ? `جزئیات بازی ${String(snapshot?.game?.display_code || gameDisplayRef(gid))}` : source === "wins" ? `جزئیات برد بازی ${gameDisplayRef(gid)}` : `جزئیات کارت‌های بازی ${gameDisplayRef(gid)}`;
     metaEl.textContent = `وضعیت: ${statusLabel(st.status || snapshot?.game?.status)} | اعداد اعلام‌شده: ${calledNumbers.length}`;
 
     if (!shownCards.length) {
-      bodyEl.innerHTML = '<div class="empty">کارتی برای نمایش در این بازی پیدا نشد.</div>';
+      if (source === "forum") {
+        bodyEl.innerHTML = `<div class="history-modal-head">اعداد اعلام‌شده: <strong>${safeText(calledNumbers.join(", ") || "—")}</strong><br>صندوق جایزه: <strong>${safeText(toman(st.prize_pool ?? snapshot?.game?.prize_pool ?? 0))}</strong></div>`;
+      } else {
+        bodyEl.innerHTML = '<div class="empty">کارتی برای نمایش در این بازی پیدا نشد.</div>';
+      }
       return;
     }
 
@@ -11200,8 +11223,16 @@ async function boot() {
   startGlobalRefresh();
   setInterval(() => renderAdminAutoDraw(), 1000);
 
+  const rawGameLink = new URLSearchParams(window.location.search).get("game_id") || "";
   const current = document.querySelector(".nav-btn.active")?.getAttribute("data-view") || "games";
   switchToView(current);
+  if (rawGameLink) {
+    try {
+      await openForumGameLink(rawGameLink);
+    } catch (_) {
+      setHint("liveActionHint", "این بازی در دسترس نیست؛ فهرست بازی‌ها را بررسی کنید.", "error");
+    }
+  }
   setSplashStatus("آماده بازی هستید");
   setTimeout(hideSplash, 260);
 }

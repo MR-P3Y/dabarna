@@ -38,6 +38,7 @@ from bot.services.user_topics import (
 from bot.services.user_forum_navigation import navigation_keyboard
 from bot.services.lifecycle_delivery import deliver_lifecycle_event
 from bot.services.public_rules import cancellation_notice_text
+from bot.services import forum_outbox
 from bot.services.notify_store import (
     get_event_marker,
     get_last_seen_count,
@@ -611,16 +612,18 @@ async def _notify_autopilot_start_countdown(bot: Bot, *, game_id: int, report: d
         marker_key = f"autopilot_countdown_notice:{int(game_id)}:{destination}"
         if get_meta_marker(marker_key, "") == schedule_key:
             continue
-        markup = navigation_keyboard(game_topic_id=topic, show_live=True)
+        markup = navigation_keyboard(game_topic_id=topic, game_id=game_id, show_live=True)
         if destination == "game":
             sent = await send_to_game_topic(
                 bot, game_topic_id=topic, text=message, parse_mode="HTML",
                 reply_markup=markup, disable_notification=False, expires_at=expires_at,
+                delivery_key=f"countdown:{game_id}:{destination}:{schedule_key}",
             )
         else:
             sent = await send_to_user_topic(
                 bot, name=destination, text=message, parse_mode="HTML",
                 reply_markup=markup, disable_notification=True, expires_at=expires_at,
+                delivery_key=f"countdown:{game_id}:{destination}:{schedule_key}",
             )
         if sent:
             set_meta_marker(marker_key, schedule_key)
@@ -650,8 +653,8 @@ async def _send_game_started_to_lane(bot: Bot, *, game_id: int, report: dict, ev
     )
     return await send_to_game_topic(
         bot, game_topic_id=topic, text=message, parse_mode="HTML",
-        reply_markup=navigation_keyboard(game_topic_id=topic, show_live=True),
-        disable_notification=False,
+        reply_markup=navigation_keyboard(game_topic_id=topic, game_id=game_id, show_live=True),
+        disable_notification=False, delivery_key=f"started-lane:{game_id}:{(event or {}).get('id',0)}",
     )
 
 
@@ -671,8 +674,8 @@ async def _send_user_game_started_notice(bot: Bot, *, game_id: int, report: dict
     )
     return await send_to_user_topic(
         bot, name=game_start_announcement_topic(), text=text, parse_mode="HTML",
-        reply_markup=navigation_keyboard(game_topic_id=topic_id or None, show_live=True),
-        disable_notification=False,
+        reply_markup=navigation_keyboard(game_topic_id=topic_id or None, game_id=game_id, show_live=True),
+        disable_notification=False, delivery_key=f"started:{game_id}:{(event or {}).get('id',0)}",
     )
 
 async def _send_user_game_created_notice(bot: Bot, *, game_id: int, report: dict, event: dict) -> bool:
@@ -691,11 +694,11 @@ async def _send_user_game_created_notice(bot: Bot, *, game_id: int, report: dict
     )
     return await send_to_user_topic(
         bot, name="announce", text=text, parse_mode="HTML",
-        reply_markup=navigation_keyboard(game_topic_id=topic_id or None, show_rules=True),
+        reply_markup=navigation_keyboard(game_topic_id=topic_id or None, game_id=game_id, show_rules=True),
         disable_notification=False,
     )
 
-async def _send_user_game_ended_notice(bot: Bot, *, game_id: int, report: dict, end_reason: str | None) -> bool:
+async def _send_user_game_ended_notice(bot: Bot, *, game_id: int, report: dict, end_reason: str | None, event_id: int) -> bool:
     if not _is_user_forum_game(report):
         return True
     game = report.get("game") or {}
@@ -711,8 +714,8 @@ async def _send_user_game_ended_notice(bot: Bot, *, game_id: int, report: dict, 
     )
     return await send_to_user_topic(
         bot, name="results", text=text, parse_mode="HTML",
-        reply_markup=navigation_keyboard(game_topic_id=topic_id or None),
-        disable_notification=False,
+        reply_markup=navigation_keyboard(game_topic_id=topic_id or None, game_id=game_id),
+        disable_notification=False, delivery_key=f"ended:{game_id}:{event_id}",
     )
 
 async def _send_user_live_number_notice(
@@ -1426,7 +1429,8 @@ async def _send_public_prize_notice(bot: Bot, *, game_id: int, report: dict, kin
             name="results",
             text=public_text,
             parse_mode="HTML",
-            disable_notification=False,
+            reply_markup=navigation_keyboard(game_topic_id=game_topic_id or None, game_id=game_id),
+            disable_notification=False, delivery_key=f"prize:{game_id}:{kind}:{event['id']}",
         )
 
     return True
@@ -1540,12 +1544,13 @@ async def _process_public_cancellation(bot: Bot, *, game_id: int, report: dict, 
         logger.warning("cancel notice: unconfigured game topic game=%s", game_id)
         return
     text = cancellation_notice_text(game.get("display_code") or game_id, user_game_topic_title(topic), payload)
-    markup = navigation_keyboard(game_topic_id=topic, show_rules=True)
+    markup = navigation_keyboard(game_topic_id=topic, game_id=game_id, show_rules=True)
     await deliver_lifecycle_event(
         game_id=game_id, event_key="GAME_CANCEL_NOTICE_LANE", legacy_event_key=None,
         event=event, is_first_seen=False,
         send=lambda: send_to_game_topic(bot, game_topic_id=topic, text=text,
-                                      parse_mode="HTML", reply_markup=markup, disable_notification=False),
+                                      parse_mode="HTML", reply_markup=markup, disable_notification=False,
+                                      delivery_key=f"cancel-lane:{game_id}:{event['id']}"),
     )
     results_topic = user_topic_id("results")
     if results_topic and results_topic != topic:
@@ -1553,8 +1558,115 @@ async def _process_public_cancellation(bot: Bot, *, game_id: int, report: dict, 
             game_id=game_id, event_key="GAME_CANCEL_NOTICE_RESULTS", legacy_event_key=None,
             event=event, is_first_seen=False,
             send=lambda: send_to_user_topic(bot, name="results", text=text,
-                                           parse_mode="HTML", reply_markup=markup, disable_notification=True),
+                                           parse_mode="HTML", reply_markup=markup, disable_notification=True,
+                                           delivery_key=f"cancel-results:{game_id}:{event['id']}"),
         )
+
+
+def _forum_payload(text, markup=None, *, quiet=True):
+    payload = {"text":text,"parse_mode":"HTML","disable_notification":quiet}
+    if markup is not None:
+        payload["reply_markup"] = markup.model_dump(mode="json",exclude_none=True)
+    return payload
+
+
+def _sync_editable_announcement(game_id: int, report: dict, activation: float):
+    game = report.get("game") or {}
+    events = report.get("events") or []
+    created = _latest_event(events,"GAME_CREATED")
+    topic = _to_int(game.get("tg_topic_id"),0)
+    if topic <= 0 or game_topic_name_for_id(topic) is None:
+        logger.warning("forum announcement missing configured lane game=%s", game_id)
+        return
+    chat = int(settings.USER_FORUM_CHAT_ID or 0)
+    thread = user_topic_id("announce") or topic
+    if chat >= 0 or not thread:
+        return
+    known = forum_outbox.has_announcement(game_id)
+    created_ts = _event_created_ts(created)
+    allow_create = bool(created_ts is not None and created_ts >= activation
+        and not _event_payload(created).get("mini_created_notice_sent")
+        and not get_event_marker(game_id,"GAME_CREATED_NOTICE_USER")
+        and not get_event_marker(game_id,"GAME_CREATED_NOTICE"))
+    if not known and not allow_create:
+        return
+    status = str(game.get("status") or "").upper()
+    label = {"LOBBY":"خرید کارت باز است","RUNNING":"بازی شروع شد؛ خرید بسته است","ENDED":"بازی پایان یافت؛ خرید بسته است"}.get(status)
+    if not label:
+        return
+    cancelled = _latest_event(events,"GAME_LOBBY_CLOSED")
+    ended = _latest_event(events,"GAME_ENDED")
+    if status == "ENDED" and cancelled:
+        label = "لغو شد؛ خرید بسته است"
+    # If terminal event is absent from the bounded report, do not overwrite
+    # a previously reconciled cancellation/result with a generic state.
+    if status == "ENDED" and known and not cancelled and not ended:
+        return
+    code = html_escape(str(game.get("display_code") or game_id))
+    text = (f"🎮 <b>بازی #{code} | {label}</b>\n"
+            f"🎯 {html_escape(user_game_topic_title(topic))}\n"
+            f"💳 قیمت هر کارت: <b>{_fmt_amount(_to_int(game.get('card_price'),0))} تومان</b>\n"
+            f"{_game_rule_notice_line(game)}")
+    if status == "LOBBY":
+        text += "⏳ شروع پس از احراز شرایط همان بازی تأیید می‌شود."
+    elif status == "ENDED" and cancelled:
+        # Same sanitized, committed refund payload as the cancellation notice.
+        text += cancellation_notice_text(game.get("display_code") or game_id,user_game_topic_title(topic),_event_payload(cancelled))
+    elif status == "ENDED" and ended:
+        text += "🏁 نتیجه: " + html_escape(_end_reason_fa(str(_event_payload(ended).get("end_reason") or "")))
+    markup = navigation_keyboard(game_topic_id=topic,game_id=game_id,show_rules=True,show_results=status=="ENDED",show_live=status=="RUNNING")
+    return forum_outbox.sync_announcement(game_id,chat,int(thread),_forum_payload(text,markup,quiet=False),allow_create=allow_create,terminal=status=="ENDED")
+
+
+def _sync_forum_live(game_id: int, report: dict, activation: float):
+    game = report.get("game") or {}
+    thread = user_topic_id("live")
+    chat = int(settings.USER_FORUM_CHAT_ID or 0)
+    if chat >= 0 or not thread:
+        return
+    code = html_escape(str(game.get("display_code") or game_id))
+    numbers = _called_numbers_from_report(report)
+    events = report.get("events") or []
+    correction_jobs = []
+    for event in sorted(events,key=lambda e:_to_int(e.get("id"),0)):
+        stamp = _event_created_ts(event)
+        if str(event.get("kind") or "").upper() != "NUMBER_UNDONE" or stamp is None or stamp < activation:
+            continue
+        event_id = _to_int(event.get("id"),0)
+        n = _to_int(_event_payload(event).get("number"),0)
+        if event_id <= 0 or not 1 <= n <= 90:
+            continue
+        text = (f"⚠️ <b>اصلاح اعداد بازی #{code}</b>\n"
+                f"عدد {n} در یک رویداد حذف شد.\n"
+                f"تعداد اعداد معتبر هنگام همگام‌سازی: {len(numbers)}\n"
+                f"۱۰ عدد اخیر معتبر: {_fmt_last(numbers,10) or '—'}\n"
+                "فهرست زنده مینی‌اپ ملاک است.")
+        correction_jobs.append((event_id,_forum_payload(text,navigation_keyboard(game_topic_id=game.get("tg_topic_id"),game_id=game_id))))
+    def payload(number, current):
+        if number is None:
+            text = (f"⚠️ <b>اصلاح فهرست اعداد بازی #{code}</b>\n"
+                    f"تعداد اعداد معتبر: {len(current)}\n۱۰ عدد اخیر: {_fmt_last(current,10) or '—'}")
+        else:
+            text = f"🔢 <b>بازی #{code} | عدد {number}</b>\n۱۰ عدد آخر: {_fmt_last(current,10)}"
+        return _forum_payload(text)
+    created_ts = _event_created_ts(_latest_event(events,"GAME_CREATED"))
+    replay = bool(created_ts is not None and created_ts >= activation)
+    forum_outbox.sync_live(game_id,chat,int(thread),numbers,correction_jobs,payload,replay_initial=replay)
+
+
+async def _drain_public_outbox(bot, ready_announcements):
+    threads = {int(t) for name in ("announce","game_start","game_low","game_medium","game_high","live","results","rules","chat")
+               if (t := user_topic_id(name)) is not None and int(t)>0}
+    chat = int(settings.USER_FORUM_CHAT_ID or 0)
+    # A bounded burst, so queued live messages can catch up faster than draw speed.
+    for _ in range(8):
+        if not await forum_outbox.drain(bot,allowed_chat=chat,allowed_threads=threads,ready_announcements=ready_announcements,limit=30):
+            break
+    stats = forum_outbox.stats()
+    if stats["failed"] or (stats["pending"] and time.time()-stats["oldest"]>120):
+        await _send_operational_alert(bot,title="صف اعلان‌های گروه",
+            detail=f"pending={stats['pending']} failed={stats['failed']}; بررسی مجوزها و تاپیک‌ها",
+            throttle_key="alerts:forum_outbox",)
 
 
 async def _process_game_lifecycle_reports(
@@ -1581,18 +1693,7 @@ async def _process_game_lifecycle_reports(
         )
         return  # A closed lobby is not a normal game completion.
 
-    created = _latest_event(events, "GAME_CREATED")
-    if created:
-        mini_sent = bool(_event_payload(created).get("mini_created_notice_sent"))
-        await deliver_lifecycle_event(
-            game_id=game_id, event_key="GAME_CREATED_NOTICE_USER",
-            legacy_event_key="GAME_CREATED_NOTICE",
-            event=created, is_first_seen=is_first_seen,
-            already_delivered=mini_sent,
-            send=lambda: _send_user_game_created_notice(
-                bot, game_id=game_id, report=report, event=created,
-            ),
-        )
+    # Creation is reconciled by the editable durable announcement owner.
 
     started = _latest_event(events, "GAME_STARTED")
     if started:
@@ -1637,7 +1738,7 @@ async def _process_game_lifecycle_reports(
             event=ended, is_first_seen=is_first_seen,
             send=lambda: _send_user_game_ended_notice(
                 bot, game_id=game_id, report=report,
-                end_reason=str(_event_payload(ended).get("end_reason") or ""),
+                end_reason=str(_event_payload(ended).get("end_reason") or ""), event_id=int(ended["id"]),
             ),
         )
 
@@ -1823,31 +1924,10 @@ async def notifier_loop(
         except Exception:
             logger.exception("Autopilot countdown forum notice failed: game_id=%s", gid)
         if _is_user_forum_game(rep):
-            called_numbers = _called_numbers_from_report(rep)
-            live_marker_key = f"user_live_count:{gid}"
-            raw_live_marker = get_meta_marker(live_marker_key, "")
-            if raw_live_marker == "":
-                _set_meta_int(live_marker_key, len(called_numbers))
-            else:
-                prev_live_count = _meta_int(live_marker_key, 0)
-                cur_live_count = len(called_numbers)
-                if cur_live_count < prev_live_count:
-                    _set_meta_int(live_marker_key, cur_live_count)
-                elif cur_live_count > prev_live_count:
-                    game_topic_id = _to_int(game.get("tg_topic_id"), 0)
-                    for idx in range(prev_live_count, cur_live_count):
-                        n = int(called_numbers[idx])
-                        partial_called = called_numbers[: idx + 1]
-                        with suppress(Exception):
-                            await _send_user_live_number_notice(
-                                bot,
-                                game_id=gid,
-                                display_code=game.get("display_code"),
-                                game_topic_id=game_topic_id if game_topic_id > 0 else None,
-                                number=int(n),
-                                called_numbers=partial_called,
-                            )
-                    _set_meta_int(live_marker_key, cur_live_count)
+            activation = float(get_meta_marker("public_cancel_notice_activation_ts_v1", str(runtime_started_ts)))
+            if _sync_editable_announcement(gid, rep, activation):
+                fresh_announcements.add(gid)
+            _sync_forum_live(gid, rep, activation)
 
         events = rep.get("events") or []
         col_event = _latest_event(events, "PRIZE_COL")
@@ -1922,6 +2002,7 @@ async def notifier_loop(
 
     # Warm-up per process start: first time we see a game with last_seen_count<=0,
     # only align cursor and do not send historical numbers.
+    fresh_announcements: set[int] = set()
     warmed_games: set[int] = set()
     warmed_prize_games: set[int] = set()
     warmed_lifecycle_games: set[int] = set()
@@ -1986,6 +2067,7 @@ async def notifier_loop(
         while True:
             try:
                 now_ts = float(time.time())
+                fresh_announcements.clear()
 
                 if now_ts >= next_metrics_report_ts:
                     next_metrics_report_ts = now_ts + metrics_report_sec
@@ -2142,6 +2224,13 @@ async def notifier_loop(
                     ended_game_ids = await _fetch_game_ids_by_status("ENDED", slow_games_limit)
                     for gid in sorted(int(x) for x in ended_game_ids if int(x) not in candidate_fast_ids):
                         await _process_game_report_candidate(gid, events_limit=slow_events_limit)
+
+                # Recover pending announcements even if their game has aged out
+                # of the ordinary active/ended report scans. Do not send if the
+                # authoritative game status cannot be fetched on this pass.
+                for gid in sorted(forum_outbox.pending_announcement_games() - fresh_announcements)[:30]:
+                    await _process_game_report_candidate(gid, events_limit=500)
+                await _drain_public_outbox(bot, fresh_announcements)
 
                 if now_ts >= next_admin_audit_ts:
                     next_admin_audit_ts = now_ts + max(30, int(settings.ADMIN_TOPIC_AUDIT_INTERVAL_SEC or 120))

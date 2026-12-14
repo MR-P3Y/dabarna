@@ -4436,17 +4436,10 @@ def mini_admin_create_game(
     )
     db.commit()
     db.refresh(g)
-    notice_sent = False
-    try:
-        notice_sent = _mini_send_game_created_notice(game=g)
-    except Exception:
-        log.exception("failed to send mini game-created announcement for game_id=%s", int(g.id))
-    try:
-        _mini_mark_created_event_notice_sent(db, game_id=int(g.id), sent=bool(notice_sent))
-        if notice_sent:
-            db.commit()
-    except Exception:
-        log.exception("failed to mark mini game-created notice flag for game_id=%s", int(g.id))
+    # GAME_CREATED is committed above. The Bot's persistent forum outbox is
+    # now the sole public creation-notice owner and records Telegram message_id.
+    # Do not send from the API as well: that would race the notifier and leave
+    # an uneditable or duplicate announcement. Financial logic is unchanged.
     return {
         "ok": True,
         "game": _to_game_out(g),

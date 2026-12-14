@@ -34,6 +34,7 @@ def topic_link(topic_id: int | None) -> str | None:
 def navigation_keyboard(
     *,
     game_topic_id: int | None = None,
+    game_id: int | None = None,
     show_live: bool = False,
     show_results: bool = False,
     show_rules: bool = False,
@@ -51,6 +52,9 @@ def navigation_keyboard(
         if url and url not in seen:
             kb.button(text=label, url=url)
             seen.add(url)
+    if isinstance(game_id, int) and not isinstance(game_id, bool) and 0 < game_id <= 9007199254740991:
+        kb.button(text="📱 جزئیات بازی در مینی‌اپ", url=f"https://t.me/toofandabarna_bot?start=game_{game_id}")
+        seen.add("game_details")
     if not seen:
         return None
     kb.adjust(2)
