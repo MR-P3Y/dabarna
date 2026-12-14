@@ -26,8 +26,8 @@ await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
 const browser = await chromium.launch({ headless:true, executablePath:process.env.CHROME_PATH || undefined });
 const called = [7, 42];
-const game = (id, status, execution_source = "MANUAL") => ({
-  id, status, execution_source, card_price: 5000, card_layout_version: 2, game_rule: "FULL_CARD",
+const game = (id, status, execution_source = "MANUAL", rule = "FULL_CARD") => ({
+  id, status, execution_source, card_price: 5000, card_layout_version: 2, game_rule: rule,
   display_code: `FIXTURE-${id}`, prize_pool: 30000,
 });
 const numbers = [1,0,20,0,40,0,60,0,80,2,0,21,0,41,0,61,0,81,3,0,22,0,42,0,62,0,82];
@@ -38,7 +38,7 @@ function snap(game, eventId, events = []) {
   return { game, state: { status:game.status, game_rule:game.game_rule, card_layout_version:2,
     called_numbers:draws, last_number:draws.at(-1), my_cards_count: game.id === 101 ? 1 : 0,
     live_link_url: "https://example.invalid/test-stream" }, last_event_id:eventId, recent_events:events,
-    my_cards: game.id === 101 ? [card] : [] };
+    my_cards: game.id === 101 ? [{...card, game_rule:game.game_rule}] : [] };
 }
 const event = (id, game_id, kind, payload = {}) => ({id,game_id,kind,payload,created_at:"2026-12-11T12:00:00Z"});
 function deferred() {
@@ -147,6 +147,26 @@ async function scenario(language) {
     await refresh();
     await selected(101);
     assert.equal(await page.locator("#liveState .last-number-pop").innerText(), "42");
+
+    // LINE focus mode works for manual and system games; Tourna is server-authored.
+    for (const source of ["MANUAL", "SYSTEM"]) {
+      const line = snap(game(101,"RUNNING",source,"LINE"),11);
+      line.state.live_tourna = [{card:1,alias:"Fixture"}];
+      await page.evaluate(snapshot => { qa.switchToView("cards",{skipCardsRefresh:true}); qa.enterCardFocus(snapshot); }, line);
+      await visible("#focusReadout");
+      await visible("#focusRows");
+      await visible("#focusTourna");
+      assert.match(await page.locator("#focusRows").innerText(), language === "fa" ? /ردیف/ : /Row/);
+      assert.equal(await page.locator("#focusGrid [data-slot]").count(), 27);
+      await page.evaluate(() => qa.exitCardFocus(false));
+    }
+    await page.evaluate(() => qa.switchToView("cards",{skipCardsRefresh:true}));
+    assert.equal(await page.locator("details:has(#cardsHistoryList)").getAttribute("open"), null);
+    assert.equal(await page.locator("details:has(#cardsWinsTimeline)").getAttribute("open"), null);
+    await page.locator("details:has(#cardsHistoryList) > summary").click();
+    await visible("#cardsHistoryList");
+    await page.locator("details:has(#cardsHistoryList) > summary").click();
+    await page.evaluate(() => qa.switchToView("games"));
 
     // Keep an active card focused through an API outage.
     await page.evaluate(snapshot => { qa.switchToView("cards"); qa.enterCardFocus(snapshot); }, snapshots.get(101));
