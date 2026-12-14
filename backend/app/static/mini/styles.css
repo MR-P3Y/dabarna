@@ -7777,3 +7777,10 @@ html[data-theme="light"] .mini-card-grid.v2 .num-chip.empty-cell {
 #view-cards .active-game-meta [data-focus-game], #view-admin .admin-quick-nav-v2 button, #exitCardFocus { min-height: 44px; }
 #view-admin .admin-quick-nav-v2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: .4rem; }
 #view-cards .cards-secondary[open] > summary, #view-admin .admin-create-disclosure[open] > summary { border-bottom: 1px solid var(--theme-line); margin-bottom: .6rem; }
+
+/* Cards overview: concise counts, accessible disclosure, no changes to card ordering. */
+.cards-overview-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; margin-block: .65rem; }
+.cards-overview-summary > div { display: flex; flex-direction: column; align-items: center; gap: .25rem; padding: .7rem; border: 1px solid var(--theme-line); border-radius: .75rem; }
+.cards-overview-summary strong { font-size: 1.5rem; font-variant-numeric: tabular-nums; }
+.cards-overview-summary span { font-size: .85rem; }
+.cards-number-disclosure > summary { min-height: 44px; box-sizing: border-box; }
