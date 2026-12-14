@@ -1615,7 +1615,7 @@ def _sync_editable_announcement(game_id: int, report: dict, activation: float):
     elif status == "ENDED" and ended:
         text += "🏁 نتیجه: " + html_escape(_end_reason_fa(str(_event_payload(ended).get("end_reason") or "")))
     markup = navigation_keyboard(game_topic_id=topic,game_id=game_id,show_rules=True,show_results=status=="ENDED",show_live=status=="RUNNING")
-    forum_outbox.sync_announcement(game_id,chat,int(thread),_forum_payload(text,markup,quiet=False),allow_create=allow_create)
+    return forum_outbox.sync_announcement(game_id,chat,int(thread),_forum_payload(text,markup,quiet=False),allow_create=allow_create)
 
 
 def _sync_forum_live(game_id: int, report: dict, activation: float):
@@ -1654,13 +1654,13 @@ def _sync_forum_live(game_id: int, report: dict, activation: float):
     forum_outbox.sync_live(game_id,chat,int(thread),numbers,correction_jobs,payload,replay_initial=replay)
 
 
-async def _drain_public_outbox(bot):
+async def _drain_public_outbox(bot, ready_announcements):
     threads = {int(t) for name in ("announce","game_start","game_low","game_medium","game_high","live","results","rules","chat")
                if (t := user_topic_id(name)) is not None and int(t)>0}
     chat = int(settings.USER_FORUM_CHAT_ID or 0)
     # A bounded burst, so queued live messages can catch up faster than draw speed.
     for _ in range(8):
-        if not await forum_outbox.drain(bot,allowed_chat=chat,allowed_threads=threads,limit=30):
+        if not await forum_outbox.drain(bot,allowed_chat=chat,allowed_threads=threads,ready_announcements=ready_announcements,limit=30):
             break
     stats = forum_outbox.stats()
     if stats["failed"] or (stats["pending"] and time.time()-stats["oldest"]>120):
@@ -1925,7 +1925,8 @@ async def notifier_loop(
             logger.exception("Autopilot countdown forum notice failed: game_id=%s", gid)
         if _is_user_forum_game(rep):
             activation = float(get_meta_marker("public_cancel_notice_activation_ts_v1", str(runtime_started_ts)))
-            _sync_editable_announcement(gid, rep, activation)
+            if _sync_editable_announcement(gid, rep, activation):
+                fresh_announcements.add(gid)
             _sync_forum_live(gid, rep, activation)
 
         events = rep.get("events") or []
@@ -2001,6 +2002,7 @@ async def notifier_loop(
 
     # Warm-up per process start: first time we see a game with last_seen_count<=0,
     # only align cursor and do not send historical numbers.
+    fresh_announcements: set[int] = set()
     warmed_games: set[int] = set()
     warmed_prize_games: set[int] = set()
     warmed_lifecycle_games: set[int] = set()
@@ -2065,7 +2067,7 @@ async def notifier_loop(
         while True:
             try:
                 now_ts = float(time.time())
-                await _drain_public_outbox(bot)
+                fresh_announcements.clear()
 
                 if now_ts >= next_metrics_report_ts:
                     next_metrics_report_ts = now_ts + metrics_report_sec
@@ -2222,6 +2224,13 @@ async def notifier_loop(
                     ended_game_ids = await _fetch_game_ids_by_status("ENDED", slow_games_limit)
                     for gid in sorted(int(x) for x in ended_game_ids if int(x) not in candidate_fast_ids):
                         await _process_game_report_candidate(gid, events_limit=slow_events_limit)
+
+                # Recover pending announcements even if their game has aged out
+                # of the ordinary active/ended report scans. Do not send if the
+                # authoritative game status cannot be fetched on this pass.
+                for gid in sorted(forum_outbox.pending_announcement_games() - fresh_announcements)[:30]:
+                    await _process_game_report_candidate(gid, events_limit=500)
+                await _drain_public_outbox(bot, fresh_announcements)
 
                 if now_ts >= next_admin_audit_ts:
                     next_admin_audit_ts = now_ts + max(30, int(settings.ADMIN_TOPIC_AUDIT_INTERVAL_SEC or 120))
