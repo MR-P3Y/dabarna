@@ -1521,7 +1521,7 @@ async def _queue_prize_notifications(
             await queue.put(_SendJob(game_id=game_id, user_id=int(admin_uid), text=admin_text))
 
 
-async def _process_public_cancellation(bot: Bot, *, game_id: int, report: dict, event: dict, is_first_seen: bool, activation_ts: float) -> None:
+async def _process_public_cancellation(bot: Bot, *, game_id: int, report: dict, event: dict, activation_ts: float) -> None:
     game = report.get("game") or {}
     if not _is_user_forum_game(report) or str(game.get("status") or "").upper() != "ENDED":
         return
@@ -1574,7 +1574,7 @@ async def _process_game_lifecycle_reports(
             set_meta_marker(activation_key, stored)
         await _process_public_cancellation(
             bot, game_id=game_id, report=report, event=cancelled,
-            is_first_seen=is_first_seen, activation_ts=float(stored),
+            activation_ts=float(stored),
         )
         return  # A closed lobby is not a normal game completion.
 
@@ -1924,6 +1924,10 @@ async def notifier_loop(
     warmed_lifecycle_games: set[int] = set()
     hot_games_until_ts: dict[int, float] = {}
     runtime_started_ts = float(time.time())
+    # Persist the first activation before scanning; subsequent restarts keep it.
+    activation_key = "public_cancel_notice_activation_ts_v1"
+    if not get_meta_marker(activation_key, ""):
+        set_meta_marker(activation_key, str(runtime_started_ts))
     fail_counts: dict[tuple[int, int], int] = {}
     queue: asyncio.Queue[_SendJob] = asyncio.Queue(maxsize=queue_maxsize)
     stats_window = _SendStats()
