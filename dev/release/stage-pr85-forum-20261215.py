@@ -32,7 +32,19 @@ def write_private(path, value):
         os.close(fd)
 
 
-def prepared():
+def reviewed_disabled_settings(staged):
+    """Only the exact NODE2 audit: all levels 1->0; no speed/schema/pause changes."""
+    before = ["20261211_0016","HIGH\t1\t3","LOW\t1\t5","MEDIUM\t1\t6"]
+    after = ["20261211_0016","HIGH\t0\t3","LOW\t0\t5","MEDIUM\t0\t6"]
+    require(isinstance(staged,list) and len(staged)==5 and staged[:4]==before,
+            "staged Autopilot baseline is not the reviewed transition")
+    key,sep,value=staged[4].partition("\t")
+    require(key=="game_autopilot_maintenance" and sep and json.loads(value)=={"paused":True},
+            "reviewed maintenance marker drift")
+    return after+[staged[4]]
+
+
+def prepared(*, allow_reviewed_disable=False):
     raw = prior.private(build.MANIFEST)
     m = json.loads(raw)
     require(m["status"]=="NON_DEPLOYED" and m["source_ref"]==SOURCE
@@ -48,7 +60,10 @@ def prepared():
     prior.routes()
     prior.served(s["asset_hashes"])
     prior.quiet()
-    require(prior.settings()==m["settings"],"database settings drift")
+    expected = reviewed_disabled_settings(m["settings"]) if allow_reviewed_disable else m["settings"]
+    require(prior.settings()==expected,"database settings drift")
+    if allow_reviewed_disable:
+        print("PASS: reviewed Autopilot disable-only transition (3/5/6 seconds unchanged)",flush=True)
     build.check_runtime()
     build.bot_provenance(ins(ROLES["bot"]))
     require(prior.asset_in(ROLES["core"],build.CORE_DEST)==build.CORE_LIVE_SHA,"Core source drift after build")
