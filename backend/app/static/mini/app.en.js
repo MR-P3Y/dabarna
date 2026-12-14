@@ -11200,8 +11200,18 @@ async function boot() {
   startGlobalRefresh();
   setInterval(() => renderAdminAutoDraw(), 1000);
 
+  const rawGameLink = new URLSearchParams(window.location.search).get("game_id") || "";
+  const linkedGame = /^[1-9][0-9]{0,15}$/.test(rawGameLink) ? Number(rawGameLink) : 0;
+  const validLink = state.authReady && Number.isSafeInteger(linkedGame) && linkedGame > 0;
   const current = document.querySelector(".nav-btn.active")?.getAttribute("data-view") || "games";
-  switchToView(current);
+  switchToView(validLink ? "games" : current);
+  if (validLink) {
+    try {
+      await openLiveGame(linkedGame, { announce: false });
+    } catch (_) {
+      setHint("liveActionHint", "This game is unavailable. Check the game list.", "error");
+    }
+  }
   setSplashStatus("Ready to play");
   setTimeout(hideSplash, 260);
 }
