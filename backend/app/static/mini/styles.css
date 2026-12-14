@@ -7784,3 +7784,12 @@ html[data-theme="light"] .mini-card-grid.v2 .num-chip.empty-cell {
 .cards-overview-summary strong { font-size: 1.5rem; font-variant-numeric: tabular-nums; }
 .cards-overview-summary span { font-size: .85rem; }
 .cards-number-disclosure > summary { min-height: 44px; box-sizing: border-box; }
+
+/* Admin workspace: one category at a time; original controls remain mounted. */
+#view-admin [data-admin-workspace][hidden], #view-admin #adminWorkspaceNav[hidden], #view-admin [data-admin-category][hidden] { display: none !important; }
+#view-admin .admin-workspace-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; margin-block: .7rem; }
+#view-admin .admin-workspace-nav button { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: .3rem; padding: .65rem; min-height: 64px; text-align: start; white-space: normal; }
+#view-admin .admin-workspace-nav button small { font-size: .75rem; font-weight: normal; line-height: 1.4; }
+#view-admin .admin-workspace-nav button[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: -2px; }
+#view-admin .admin-accordion:not(:has(> [data-admin-workspace]:not([hidden]))) { display: none; }
+@media (min-width: 700px) { #view-admin .admin-workspace-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); } }

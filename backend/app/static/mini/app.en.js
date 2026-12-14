@@ -141,6 +141,7 @@ function clearMiniSession() {
   state.token = null;
   state.tokenExp = 0;
   state.authReady = false;
+  syncAdminWorkspaceAccess();
   state.currentUserId = 0;
   state.myCardsByGame.clear();
   renderCardsOverview();
@@ -1542,6 +1543,7 @@ function setAdminLocalError(hintId, err) {
 }
 
 function setAdminNavVisible(visible) {
+  syncAdminWorkspaceAccess();
   const btn = getEl("adminNavBtn");
   if (!btn) return;
   btn.classList.toggle("hidden", !visible);
@@ -6185,6 +6187,38 @@ function syncAdminCreateFormFromGame(gameId) {
   setVal("adminCreateCommissionInput", String(Number.isFinite(ratePercent) ? ratePercent : 10));
 }
 
+let adminWorkspace = "overview";
+const ADMIN_WORKSPACES = new Set(["overview", "games", "finance", "users", "monitoring", "super"]);
+
+function syncAdminWorkspaceAccess() {
+  const root = getEl("view-admin");
+  if (!root) return;
+  const allowed = Boolean(state.authReady && state.admin.enabled);
+  const canSuper = allowed && Boolean(state.admin.canManageSuperSettings);
+  if (!allowed || (adminWorkspace === "super" && !canSuper)) adminWorkspace = "overview";
+  const nav = getEl("adminWorkspaceNav");
+  if (nav) nav.hidden = !allowed;
+  for (const button of root.querySelectorAll("[data-admin-category]")) {
+    const category = button.dataset.adminCategory;
+    button.hidden = category === "super" && !canSuper;
+    button.setAttribute("aria-pressed", String(allowed && category === adminWorkspace));
+  }
+  for (const panel of root.querySelectorAll("[data-admin-workspace]")) {
+    panel.hidden = !allowed || panel.dataset.adminWorkspace !== adminWorkspace ||
+      (panel.dataset.adminWorkspace === "super" && !canSuper);
+  }
+  getEl("superAdminSection")?.classList.toggle("hidden", !canSuper);
+  getEl("adminOpsSuperJump")?.classList.toggle("hidden", !canSuper);
+}
+
+function showAdminWorkspace(category) {
+  if (!state.authReady || !state.admin.enabled || !ADMIN_WORKSPACES.has(category) ||
+      (category === "super" && !state.admin.canManageSuperSettings)) return false;
+  adminWorkspace = category;
+  syncAdminWorkspaceAccess();
+  return true;
+}
+
 const ADMIN_QUICK_TARGETS_V2 = {
   adminOpsDashboard: null,
   adminGamesList: "MANUAL",
@@ -6204,12 +6238,14 @@ function jumpToAdminSectionV2(id) {
   if (!Object.prototype.hasOwnProperty.call(ADMIN_QUICK_TARGETS_V2, id)) return;
   if (id === "superAdminSection" && !state.admin.canManageSuperSettings) return;
   const mode = ADMIN_QUICK_TARGETS_V2[id];
-  if (mode) setAdminGameMode(mode);
   const target = getEl(id);
   if (!target) {
     showToast("This section is unavailable in the current version.", "error");
     return;
   }
+  const workspace = target.closest("[data-admin-workspace]");
+  if (!workspace || !showAdminWorkspace(workspace.dataset.adminWorkspace)) return;
+  if (mode) setAdminGameMode(mode);
   const details = target.closest("details");
   if (details) details.open = true;
   const surface = details || target.closest(".cards-box") || target;
@@ -6223,7 +6259,7 @@ function showSuperAdminPanelV13(panelId, options = {}) {
   if (!root) return false;
   const tabs = Array.from(root.querySelectorAll("[data-super-panel-tab]"));
   const panels = Array.from(root.querySelectorAll("[data-super-panel]"));
-  if (!panels.some((panel) => panel.id === panelId)) return false;
+  if (!panels.some((panel) => panel.id === panelId) || !showAdminWorkspace("super")) return false;
   root.open = true;
   for (const panel of panels) panel.hidden = panel.id !== panelId;
   let selected = null;
@@ -10665,7 +10701,7 @@ function switchToView(target, { skipCardsRefresh = false } = {}) {
   };
 
   const desired = Object.prototype.hasOwnProperty.call(views, target) ? target : "games";
-  const normalized = desired === "admin" && !state.admin.enabled ? "games" : desired;
+  const normalized = desired === "admin" && (!state.authReady || !state.admin.enabled) ? "games" : desired;
 
   document.querySelectorAll(".nav-btn").forEach((btn) => {
     const isActive = btn.getAttribute("data-view") === normalized;
@@ -10691,6 +10727,7 @@ function switchToView(target, { skipCardsRefresh = false } = {}) {
   }
 
   if (normalized === "admin" && state.admin.enabled) {
+    syncAdminWorkspaceAccess();
     startAdminOpsAutoRefresh();
     refreshAdminPanel().catch((e) => setBadge("error", e.message));
   } else {
