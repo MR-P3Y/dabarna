@@ -83,6 +83,16 @@ try {
         qa.switchToView("cards",{skipCardsRefresh:true});
         await qa.refreshCards({silent:true});
       });
+      const count = id => page.locator(id).textContent().then(s => Number(s.replace(/[۰-۹]/g, c => "۰۱۲۳۴۵۶۷۸۹".indexOf(c))));
+      assert.equal(await count("#cardsOverviewCount"),2);
+      assert.equal(await count("#cardsOverviewGames"),1);
+      const numbersDisclosure = page.locator("details:has(#cardsCalledStream)");
+      assert.equal(await numbersDisclosure.getAttribute("open"),null);
+      await numbersDisclosure.locator("summary").click();
+      assert.notEqual(await numbersDisclosure.getAttribute("open"),null);
+      await page.evaluate(() => qa.refreshCards({silent:true}));
+      assert.notEqual(await numbersDisclosure.getAttribute("open"),null);
+      await numbersDisclosure.locator("summary").click();
       const first=page.locator("#cardsActiveList .mini-card-grid").nth(0);
       const second=page.locator("#cardsActiveList .mini-card-grid").nth(1);
       const initial=await layout(first,a);
