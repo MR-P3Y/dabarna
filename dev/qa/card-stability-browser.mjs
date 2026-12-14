@@ -26,7 +26,7 @@ const a = [2,12,0,32,42,0,0,0,87,0,16,28,0,0,0,60,70,88,9,18,0,0,49,55,65,0,0];
 const b = [0,11,23,0,0,59,0,74,85,0,17,25,34,0,0,62,78,0,4,0,0,36,40,0,64,0,86];
 const cards = [a,b].map((numbers,i) => ({card_id:i+1,game_id:50,game_status:"RUNNING",display_serial:i+1,numbers}));
 const game = {id:50,status:"RUNNING",game_rule:"FULL_CARD",card_layout_version:2};
-let eventId = 0, called = [], mismatch = false, tourna = [];
+let eventId = 0, called = [], mismatch = false, tourna = [], failCards = false, failSnapshot = false;
 function snapshot() {
   const variant = a.slice();
   // Exchange a blank and a number in the same column while keeping a valid card shape.
@@ -54,7 +54,7 @@ async function layout(grid, expected) {
 }
 try {
   for (const language of ["fa","en"]) {
-    eventId=0; called=[]; mismatch=false; tourna=[]; game.game_rule='FULL_CARD';
+    eventId=0; called=[]; mismatch=false; tourna=[]; failCards=false; failSnapshot=false; game.game_rule='FULL_CARD';
     const page = await browser.newPage({viewport:{width:390,height:844}});
     const errors = [];
     const layoutErrors = [];
@@ -67,6 +67,8 @@ try {
         const url=new URL(route.request().url());
         if (url.origin!==origin) return route.abort();
         if (!url.pathname.startsWith("/mini-api/")) return route.continue();
+        if ((failCards && url.pathname.endsWith("/me/cards")) ||
+            (failSnapshot && url.pathname.endsWith("/snapshot"))) return route.fulfill({status:503,json:{detail:"Fixture outage"}});
         const json=url.pathname.endsWith("/snapshot") ? snapshot() :
           url.pathname.endsWith("/me/cards") ? {items:cards} :
           url.pathname.endsWith("/admin/games/50/cards/1") ? cards[0] : {items:[]};
@@ -97,6 +99,23 @@ try {
       const second=page.locator("#cardsActiveList .mini-card-grid").nth(1);
       const initial=await layout(first,a);
       await layout(second,b);
+      const syncStatus=page.locator("#cardsSyncStatus");
+      assert.equal(await syncStatus.getAttribute("data-sync-state"),"ready");
+      const lastComplete=await page.locator("#cardsSyncTime").textContent();
+      assert.ok(lastComplete);
+      failCards=true;
+      await assert.rejects(page.evaluate(() => qa.refreshCards({silent:false})));
+      assert.equal(await syncStatus.getAttribute("data-sync-state"),"error");
+      assert.equal(await page.locator("#cardsSyncTime").textContent(),lastComplete);
+      await layout(first,a);
+      failCards=false;
+      failSnapshot=true;
+      await page.evaluate(() => qa.refreshCards({silent:true}));
+      assert.equal(await syncStatus.getAttribute("data-sync-state"),"partial");
+      failSnapshot=false;
+      await page.evaluate(() => qa.refreshCards({silent:true}));
+      assert.equal(await syncStatus.getAttribute("data-sync-state"),"ready");
+      await layout(first,a);
       for (const value of [2,12,28,42]) {
         called=[...called,value]; eventId++;
         await page.evaluate(() => qa.refreshCards({silent:true}));
