@@ -7749,3 +7749,16 @@ html[data-theme="light"] .mini-card-grid.v2 .num-chip.empty-cell {
 .game-hero-v2 .game-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .content:has(> #view-games.active) > #liveGameBar { display: none; }
 #view-wallet.crypto-payment-active .wallet-history { display: none; }
+
+/* Purchase disclosure: always show the win rule next to the buy action. */
+#gamesList .game-rule-brief {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  align-items: baseline;
+  margin: .45rem 0 .65rem;
+  font-size: .9rem;
+  line-height: 1.5;
+  color: var(--text-muted, inherit);
+}
+#gamesList .game-rule-brief strong { color: inherit; }
