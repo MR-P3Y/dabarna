@@ -155,7 +155,7 @@ try {
         await page.locator("#focusReadout").waitFor({state:"visible"});
         await layout(focus,a);
         assert.match(await page.locator("#focusRows").innerText(),language === "en" ? /Row/ : /ردیف/);
-        assert.equal(await page.locator("#focusRows").innerText().split(" · ").length,3);
+        assert.equal((await page.locator("#focusRows").innerText()).split(" · ").length,3);
         assert.match(await page.locator("#focusTourna").textContent(),/Be•••/);
         await page.locator("#exitCardFocus").click();
       }
@@ -194,6 +194,7 @@ try {
       assert.deepEqual(await Promise.all(["LOW","MEDIUM","HIGH"].map(level =>
         page.locator(`#autopilotDrawInterval_${level}`).inputValue())),["1","6","15"]);
       assert.deepEqual(await page.locator("#adminAutoDrawInterval option").evaluateAll(options => options.map(o=>o.value)),speeds);
+      await page.locator('#adminWinnerModal [data-admin-winner-action="close"]').first().click();
       // Workspace selection must not change authorization or remove existing controls.
       await page.evaluate(() => {
         qa.state.admin.enabled = true;
