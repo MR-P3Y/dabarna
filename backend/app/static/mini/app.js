@@ -142,6 +142,7 @@ function clearMiniSession() {
   state.currentUserId = 0;
   state.myCardsByGame.clear();
   renderCardsOverview();
+  resetCardsSync();
   state.gameSnapshots.clear();
   seenCardLayouts.clear();
   state.liveEventCursorByGame = {};
@@ -2296,6 +2297,28 @@ let gamesRequestSerial = 0;
 let liveSelectionRevision = 0;
 let liveOpenSerial = 0;
 let cardsRequestSerial = 0;
+let cardsSyncAccount = null;
+let cardsSyncLastAt = null;
+let cardsSyncStatusSerial = 0;
+
+function setCardsSyncStatus(kind, sequence = cardsRequestSerial) {
+  if (sequence < cardsSyncStatusSerial) return;
+  cardsSyncStatusSerial = sequence;
+  const status = getEl("cardsSyncStatus");
+  const time = getEl("cardsSyncTime");
+  if (!status || !time) return;
+  const labels = {"loading":"در حال همگام‌سازی کارت‌ها…","ready":"کارت‌ها به‌روز شدند","partial":"بخشی از اطلاعات بازی به‌روز نشد","error":"به‌روزرسانی ناموفق؛ اطلاعات ممکن است قدیمی باشد","idle":"در انتظار دریافت کارت‌ها"};
+  if (kind === "ready") cardsSyncLastAt = new Date();
+  status.dataset.syncState = kind;
+  if (status.textContent !== labels[kind]) status.textContent = labels[kind];
+  time.textContent = cardsSyncLastAt ? "آخرین به‌روزرسانی کامل: " + cardsSyncLastAt.toLocaleTimeString("fa-IR", {hour:"2-digit",minute:"2-digit",second:"2-digit"}) : "";
+}
+
+function resetCardsSync() {
+  cardsSyncAccount = null;
+  cardsSyncLastAt = null;
+  setCardsSyncStatus("idle", ++cardsRequestSerial);
+}
 let lastAppliedCardsRequest = 0;
 let eventCueAccount = null;
 
@@ -4235,17 +4258,31 @@ async function refreshCards({ silent = false } = {}) {
   const sequence = ++cardsRequestSerial;
   const target = cardsTargetId;
   const account = state.currentUserId;
+  if (cardsSyncAccount !== account) {
+    cardsSyncAccount = account;
+    cardsSyncLastAt = null;
+    setCardsSyncStatus("idle", sequence);
+  }
   if (!silent) {
-    renderCardsSkeleton();
+    setCardsSyncStatus("loading", sequence);
+    if (!cardsSyncLastAt) renderCardsSkeleton();
   }
 
-  const payload = await apiFetch("/mini-api/me/cards?limit=100");
-  const allCards = Array.isArray(payload?.items) ? payload.items : [];
+  let payload;
+  try {
+    payload = await apiFetch("/mini-api/me/cards?limit=100");
+    if (!Array.isArray(payload?.items)) throw new Error("اطلاعات کارت‌ها قابل تأیید نیست.");
+  } catch (error) {
+    if (account === state.currentUserId && target === cardsTargetId && sequence === cardsRequestSerial) setCardsSyncStatus("error", sequence);
+    throw error;
+  }
+  const allCards = payload.items;
 
   if (account !== state.currentUserId || target !== cardsTargetId || sequence < lastAppliedCardsRequest) return;
   if (!allCards.length && !target) {
     lastAppliedCardsRequest = sequence;
     renderCardsEmpty();
+    if (sequence === cardsRequestSerial) setCardsSyncStatus("ready", sequence);
     return;
   }
 
@@ -4268,6 +4305,8 @@ async function refreshCards({ silent = false } = {}) {
     }
   });
 
+  const partial = snapshotResults.some(result => result.status !== "fulfilled" || !result.value?.game || !result.value?.state);
+  if (partial && sequence === cardsRequestSerial) setCardsSyncStatus("partial", sequence);
   if (target && !focusGameId && !snapshots.has(target) && !byGame.get(target)?.length) {
     throw new Error("دریافت کارت‌های این بازی انجام نشد. دوباره تلاش کنید.");
   }
@@ -4320,8 +4359,9 @@ async function refreshCards({ silent = false } = {}) {
   renderCardsActive(activeGames);
   renderCardsHistory(historyItems);
   drawWinTimeline();
+  if (sequence === cardsRequestSerial) setCardsSyncStatus(partial ? "partial" : "ready", sequence);
 
-  if (!silent) {
+  if (!silent && !partial) {
     renderCardsPullHint("کارت‌های من به‌روزرسانی شد.", "success");
   }
 }
