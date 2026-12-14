@@ -9,6 +9,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.types import InlineKeyboardMarkup
 
 from bot.config import settings
+from bot.services.forum_outbox import enqueue_send
 
 TopicName = Literal["announce", "game_start", "game_low", "game_medium", "game_high", "live", "results", "rules", "chat"]
 
@@ -86,11 +87,17 @@ async def _send(
     reply_markup: InlineKeyboardMarkup | None = None,
     disable_notification: bool = True,
     expires_at: float | None = None,
+    delivery_key: str | None = None,
 ) -> bool:
     if not forum_enabled() or (expires_at is not None and time.time() >= expires_at):
         return False
 
     chat_id = int(settings.USER_FORUM_CHAT_ID or 0)
+    if delivery_key:
+        payload = {"text":text,"parse_mode":parse_mode,"disable_notification":disable_notification}
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup.model_dump(mode="json",exclude_none=True)
+        return enqueue_send(delivery_key,chat_id,thread_id,payload,expires_at)
     try:
         await bot.send_message(
             chat_id=chat_id,
@@ -135,6 +142,7 @@ async def send_to_topic(
     reply_markup: InlineKeyboardMarkup | None = None,
     disable_notification: bool = True,
     expires_at: float | None = None,
+    delivery_key: str | None = None,
 ) -> bool:
     thread_id = topic_id(name)
     if thread_id is None:
@@ -147,6 +155,7 @@ async def send_to_topic(
         reply_markup=reply_markup,
         disable_notification=disable_notification,
         expires_at=expires_at,
+        delivery_key=delivery_key,
     )
 
 
@@ -159,6 +168,7 @@ async def send_to_game_topic(
     reply_markup: InlineKeyboardMarkup | None = None,
     disable_notification: bool = True,
     expires_at: float | None = None,
+    delivery_key: str | None = None,
 ) -> bool:
     if game_topic_id is None:
         return False
@@ -170,4 +180,5 @@ async def send_to_game_topic(
         reply_markup=reply_markup,
         disable_notification=disable_notification,
         expires_at=expires_at,
+        delivery_key=delivery_key,
     )
