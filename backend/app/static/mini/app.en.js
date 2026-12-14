@@ -143,6 +143,7 @@ function clearMiniSession() {
   state.authReady = false;
   state.currentUserId = 0;
   state.myCardsByGame.clear();
+  renderCardsOverview();
   state.gameSnapshots.clear();
   seenCardLayouts.clear();
   state.liveEventCursorByGame = {};
@@ -3779,7 +3780,17 @@ function bindCardsEmptyCta() {
   });
 }
 
+function renderCardsOverview(games = null) {
+  const values = games === null ? ["—", "—"] :
+    [games.reduce((sum, game) => sum + game.cards.length, 0), games.length];
+  for (const [index, id] of ["cardsOverviewCount", "cardsOverviewGames"].entries()) {
+    const element = getEl(id);
+    if (element) element.textContent = typeof values[index] === "number" ? toFaDigits(values[index]) : values[index];
+  }
+}
+
 function renderCardsSkeleton() {
+  renderCardsOverview();
   const activeRoot = getEl("cardsActiveList");
   const historyRoot = getEl("cardsHistoryList");
   const activeMeta = getEl("cardsActiveMeta");
@@ -3814,6 +3825,7 @@ function renderCardsSkeleton() {
 }
 
 function renderCardsEmpty() {
+  renderCardsOverview([]);
   const activeRoot = getEl("cardsActiveList");
   const historyRoot = getEl("cardsHistoryList");
   const activeMeta = getEl("cardsActiveMeta");
@@ -3903,6 +3915,7 @@ function cardProgressInfo(nums, calledSet, rule) {
 }
 
 function renderCardsActive(activeGames) {
+  renderCardsOverview(activeGames);
   const root = getEl("cardsActiveList");
   const activeMeta = getEl("cardsActiveMeta");
   if (!root) return;
