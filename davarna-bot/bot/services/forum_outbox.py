@@ -124,18 +124,31 @@ def sync_live(game_id, chat, thread, numbers, correction_jobs, number_payload, *
         common = 0
         while common < min(len(previous),len(numbers)) and previous[common] == numbers[common]:
             common += 1
+        new_correction = False
         for event_id, payload in correction_jobs:
-            _insert(db,f"undo:{gid}:{int(event_id)}",chat,thread,payload)
-        if previous[common:] and not correction_jobs:
+            key = f"undo:{gid}:{int(event_id)}"
+            if db.execute("SELECT 1 FROM jobs WHERE job_key=?", (key,)).fetchone() is None:
+                _insert(db,key,chat,thread,payload)
+                new_correction = True
+        if previous[common:] and not new_correction:
             # Snapshot reconciliation also covers an undo event outside the API window.
             _insert(db,f"reconcile:{gid}:{time.time_ns()}",chat,thread,
                     number_payload(None,numbers))
-        for idx in range(common,len(numbers)):
-            # An individual number may be called again after a legitimate undo.
-            _insert(db,f"draw:{gid}:{time.time_ns()}:{idx}",chat,thread,
-                    number_payload(numbers[idx],numbers[:idx+1]))
+        elif not new_correction:
+            for idx in range(common,len(numbers)):
+                # An individual number may be called again after a legitimate undo.
+                _insert(db,f"draw:{gid}:{time.time_ns()}:{idx}",chat,thread,
+                        number_payload(numbers[idx],numbers[:idx+1]))
+        # A correction notice includes the latest authoritative list. Do not
+        # subsequently replay intermediate prefixes from that same snapshot.
         db.execute("INSERT INTO live_state(game_id,numbers) VALUES(?,?) ON CONFLICT(game_id) DO UPDATE SET numbers=excluded.numbers",
                    (gid,_json(numbers)))
+
+
+def pending_announcement_games():
+    with connection() as db:
+        return {int(row["job_key"].split(":")[1]) for row in db.execute(
+            "SELECT job_key FROM jobs WHERE status='pending' AND (job_key LIKE 'announcement:%' OR job_key LIKE 'announcement-edit:%')")}
 
 
 def stats():
@@ -147,7 +160,7 @@ def stats():
         return dict(row)
 
 
-async def drain(bot, *, allowed_chat, allowed_threads, limit=30):
+async def drain(bot, *, allowed_chat, allowed_threads, ready_announcements, limit=30):
     """One running Bot owns this worker; no concurrent drain calls."""
     from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
     from aiogram.types import InlineKeyboardMarkup
@@ -161,7 +174,12 @@ async def drain(bot, *, allowed_chat, allowed_threads, limit=30):
             AND NOT EXISTS (SELECT 1 FROM jobs p WHERE p.status='pending'
               AND p.chat_id=j.chat_id AND p.thread_id=j.thread_id AND p.seq<j.seq)
             ORDER BY j.seq LIMIT ?""",(now,limit)).fetchall()]
+    delivered_or_attempted = 0
     for row in rows:
+        if row["job_key"].startswith(("announcement:","announcement-edit:")) and int(row["job_key"].split(":")[1]) not in ready_announcements:
+            # Never send stale buy-open text when the current game report is unavailable.
+            continue
+        delivered_or_attempted += 1
         try:
             if row["chat_id"] != allowed_chat or row["thread_id"] not in allowed_threads:
                 raise RuntimeError("destination no longer configured")
@@ -199,4 +217,4 @@ async def drain(bot, *, allowed_chat, allowed_threads, limit=30):
                            (attempts,time.time()+delay,error,row["seq"]))
             logger.warning("forum outbox delivery failed job=%s thread=%s attempts=%s error=%s",
                            row["job_key"],row["thread_id"],attempts,error)
-    return len(rows)
+    return delivered_or_attempted
