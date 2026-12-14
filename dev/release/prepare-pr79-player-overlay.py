@@ -30,7 +30,16 @@ EXPECTED = {
 }
 ASSETS = sorted(p for p in EXPECTED if p.startswith("backend/app/static/mini/"))
 LIVE_NAME = "davarna-player-ui-pr70"
-LIVE_JOURNAL = Path("/root/davarna-live-tourna-d1f29e4426b3/cutover.json")
+# PR78 was staged at the audited source ref before its release-tooling commit.
+# Check both known, pinned journal names; never guess an arbitrary runtime.
+JOURNAL_REFS = (
+    "547fe7bab4c92491cd05b9caa7b69ea58511ac3f",
+    PR78,
+)
+LIVE_JOURNALS = tuple(
+    Path(f"/root/davarna-live-tourna-{ref[:12]}/cutover.json")
+    for ref in JOURNAL_REFS
+)
 MANIFEST = Path(f"/root/pr79-player-prepared-{PR79[:12]}.json")
 
 
@@ -75,14 +84,21 @@ def main() -> None:
     git("merge-base", "--is-ancestor", PR78, PR79)
     changed = set(git("diff", "--name-only", PR78, PR79).decode().splitlines())
     require(changed == EXPECTED, f"source scope drift: {sorted(changed ^ EXPECTED)}")
-    require(LIVE_JOURNAL.is_file(), "verified PR78 live release journal missing")
-    journal = json.loads(LIVE_JOURNAL.read_text())
-    require(journal.get("phase") == "DEPLOYED" and journal.get("ref") == PR78,
-            "PR78 release is not journaled as DEPLOYED")
-    player_info = journal["targets"]["player"]
     current = inspect(LIVE_NAME)
-    require(current["Id"] == player_info["new"], "live Player container differs from PR78")
-    require(current["Image"] == player_info["image"], "live Player image differs from PR78")
+    matches = []
+    for journal_path in LIVE_JOURNALS:
+        if not journal_path.is_file():
+            continue
+        data = json.loads(journal_path.read_text())
+        if data.get("phase") != "DEPLOYED" or data.get("ref") not in JOURNAL_REFS:
+            continue
+        player = data.get("targets", {}).get("player", {})
+        if (player.get("new") == current["Id"] and
+                player.get("image") == current["Image"]):
+            matches.append((journal_path, data))
+    require(len(matches) == 1, "expected exactly one matching PR78 DEPLOYED release journal")
+    journal_path, journal = matches[0]
+    player_info = journal["targets"]["player"]
     health = current["State"].get("Health", {}).get("Status")
     require(current["State"]["Running"] and not current["State"].get("Restarting")
             and health in (None, "healthy"),
@@ -103,7 +119,7 @@ def main() -> None:
     target_tag = "dabarna-backend:pr79-simple-wallet-player-" + PR79[:12]
     require(not MANIFEST.exists(), "staging manifest already exists; investigate first")
 
-    print("PASS: live PR78 Player matches exact release journal")
+    print("PASS: live PR78 Player matches exact release journal:", journal_path)
     print("PASS: PR79 diff contains exactly five Player assets, two QA files, CI workflow and release tool")
     originals = {name: inspect(name)["Id"] for name in
                  ("davarna-backend", LIVE_NAME, "davarna-bot")}
