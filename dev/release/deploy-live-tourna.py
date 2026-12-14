@@ -130,6 +130,26 @@ def targets(work, ref, manifest, originals):
     return records
 
 
+def settings():
+    return release.sql("""
+        SELECT level,enabled,draw_interval_seconds FROM game_autopilot_configs ORDER BY level;
+        SELECT k,v_json FROM app_settings WHERE k='game_autopilot_maintenance';
+    """)
+
+
+def require_quiet_games():
+    rows = release.sql("""
+        SELECT COUNT(*) FROM games g WHERE g.status='RUNNING' OR (
+            g.status='LOBBY' AND (
+                EXISTS (SELECT 1 FROM game_cards c WHERE c.game_id=g.id) OR
+                g.scheduled_start_at <= UTC_TIMESTAMP() + INTERVAL 3 MINUTE
+            )
+        );
+        SELECT COUNT(*) FROM game_auto_draws WHERE status='RUNNING';
+    """)
+    require(rows == ["0", "0"], "a running game or a lobby with cards or an imminent start is present")
+
+
 def guarded_assets(journal, manifest):
     original_ids = {t["old"] for t in journal["targets"].values()}
     protected = {cid: values for cid, values in release.other_containers().items() if cid not in original_ids}
@@ -138,7 +158,7 @@ def guarded_assets(journal, manifest):
     require((bot["Id"], bot["State"]["StartedAt"]) == tuple(journal["bot"]), "Bot runtime changed")
     require(stage.cold_inventory() == manifest["cold_manifest_sha256"], "rollback inventory changed")
     require(sha(Path(stage.qa.PLAYER_SOURCE).read_bytes()) == stage.PLAYER_ENTRY_SHA, "Player bind source changed")
-    require(release.guard() == journal["speeds"], "maintenance or current speeds changed")
+    require(settings() == journal["settings"], "maintenance or current speeds changed")
 
 
 def rollback(journal):
@@ -188,12 +208,12 @@ def main():
             rollback(journal)
             return
         originals = live_baseline(manifest)
-        speeds = release.guard()
+        observed_settings = settings()
         if args.mode == "prepare":
             work.mkdir(mode=0o700)
             records = targets(work, args.ref, manifest, originals)
             bot = originals["bot"]
-            journal = {"ref": args.ref, "targets": records, "speeds": speeds, "protected": release.other_containers(),
+            journal = {"ref": args.ref, "targets": records, "settings": observed_settings, "protected": release.other_containers(),
                        "bot": [bot["Id"], bot["State"]["StartedAt"]]}
             guarded_assets(journal, manifest)
             release.save(journal, "STAGED")
@@ -211,6 +231,7 @@ def main():
                 "service": manifest["roles"][role]["service"],
             })
         release.routes.check_routes()
+        require_quiet_games()
         try:
             release.save(journal, "SWITCHING")
             for role in ROLES:
