@@ -4,10 +4,14 @@ on:
   push:
     branches:
       - fix/simple-wallet-dashboard
+      - feature/cards-overview-20261215
+      - feature/admin-workspace-20261215
   pull_request:
     branches:
       - fix/live-tourna-result
       - release/davarna-v1-candidate-20261109
+      - feature/cards-overview-20261215
+      - feature/mini-focus-cards-admin-20261215
 
 permissions:
   contents: read
