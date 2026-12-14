@@ -2347,7 +2347,7 @@ function renderReturnGames(items) {
 
 function focusEligible(snap) {
   const game = snap?.game, st = snap?.state;
-  return game?.game_rule === "FULL_CARD" && Number(game.card_layout_version) === 2 &&
+  return ["FULL_CARD", "LINE"].includes(game?.game_rule) && Number(game.card_layout_version) === 2 &&
     game.status === "RUNNING" && (!st?.game_rule || st.game_rule === game.game_rule) &&
     (st?.card_layout_version == null || Number(st.card_layout_version) === 2) &&
     (!st?.status || st.status === game.status) && Array.isArray(snap.my_cards) && snap.my_cards.length > 0;
@@ -2380,7 +2380,17 @@ function renderFocusSnapshot(snap) {
   const hits = new Set(called);
   const cells = card?.layoutConflict ? null : cardCells(card, focusGameId, 2);
   getEl("focusGrid").innerHTML = buildCardGrid(cells, hits, new Set(called.slice(-1)));
-  getEl("focusMatches").textContent = cells ? toFaDigits(cells.filter(n => n && hits.has(n)).length) + " از ۱۵ عدد تطبیق دارد" : "";
+  const rule = snap.game.game_rule;
+  const progress = cells ? cardProgressInfo(cells, hits, rule) : null;
+  getEl("focusMatches").textContent = progress?.label || "";
+  getEl("focusRule").textContent = gameRuleUiMeta(snap.game, snap).description;
+  getEl("focusRows").textContent = cells && rule === "LINE" ? [0, 1, 2].map(r => {
+    const count = cells.slice(r * 9, (r + 1) * 9).filter(n => n > 0 && hits.has(n)).length;
+    return "ردیف " + toFaDigits(r + 1) + ": " + toFaDigits(count) + "/۵";
+  }).join(" · ") : "";
+  getEl("focusRows").hidden = !cells || rule !== "LINE";
+  getEl("focusTourna").innerHTML = rule === "LINE" ? renderTournaResult(liveTournaRows(snap)) : "";
+  getEl("focusTourna").hidden = !getEl("focusTourna").innerHTML;
   getEl("focusReadout").hidden = false;
   getEl("focusState").textContent = "بازی " + (snap.game.display_code || toFaDigits(focusGameId));
   const lastNumber = called.length ? toFaDigits(called.at(-1)) : "—";
@@ -3925,7 +3935,7 @@ function renderCardsActive(activeGames) {
             <div class="active-game-meta">
               <span>${safeText(statusLabel(g.status))}</span>
               <span>آخرین عدد: <strong>${safeText(g.lastNumber ?? "-")}</strong></span>
-              ${focusEligible(g.snapshot) ? `<button type="button" class="small-btn" data-focus-game="${g.gameId}">حالت تمرکز</button>` : ""}
+              ${focusEligible(g.snapshot) ? `<button type="button" class="small-btn primary" data-focus-game="${g.gameId}">حالت تمرکز</button>` : ""}
               <button class="small-btn open-from-cards" data-game-id="${g.gameId}" type="button">ورود</button>
             </div>
           </div>
@@ -6170,6 +6180,7 @@ const ADMIN_QUICK_TARGETS_V2 = {
   adminDepositsList: null,
   adminWithdrawsList: null,
   adminCryptoDepositsList: null,
+  adminUsersSearchInput: null,
   adminRiskAlertsList: null,
   adminAuditLogsList: null,
   superAdminSection: null,
