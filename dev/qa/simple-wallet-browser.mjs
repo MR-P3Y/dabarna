@@ -100,6 +100,16 @@ try {
       await page.waitForFunction(() => !document.querySelector("#submitDepositBtn").disabled);
       assert.equal(submits.length, beforeMissingReceipt);
 
+      // Limit must agree with the live two-step receipt API (10 MiB).
+      await page.locator("#depositReceiptFileInput").setInputFiles({
+        name: "oversized.png", mimeType: "image/png",
+        buffer: Buffer.alloc(10 * 1024 * 1024 + 1),
+      });
+      await page.locator("#submitDepositBtn").click();
+      await page.waitForFunction(() => !document.querySelector("#submitDepositBtn").disabled);
+      assert.equal(submits.length, beforeMissingReceipt,
+        "oversized receipts must be rejected before creating a request");
+
       // Simulated partial failure: the deposit ID is known, but upload fails.
       const pickerRetry = page.waitForEvent("filechooser");
       await page.locator("#chooseDepositReceiptBtn").click();
