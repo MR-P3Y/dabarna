@@ -80,7 +80,8 @@ SELECT COUNT(*) FROM app_settings WHERE k='game_autopilot_maintenance'
 
 def preflight(m,sha):
     require(not JOURNAL.exists(),"cutover journal exists; inspect before retry")
-    p,prepared_sha=stage.prepared()
+    effective=stage.reviewed_disabled_settings(m["settings"])
+    p,prepared_sha=stage.prepared(allow_reviewed_disable=True)
     require(prepared_sha==m["prepared_sha"],"prepared manifest changed")
     for role in ORDER:
         r=m["targets"][role]
@@ -91,13 +92,20 @@ def preflight(m,sha):
         stage.image_guard(r["name"],p["candidates"][r["name"]])
         stage.runtime_guard(old,new,r)
     protected(m)
-    quiet(m)
+    quiet(dict(m,settings=effective))
     old_hashes=prior.asset_hashes(stage.ROLES["player"])
     prior.served(old_hashes)
     new_hashes=dict(old_hashes)
     new_hashes.update(m["targets"]["player"]["hashes"])
     print("PASS: all three staged identities, hashes, runtime and protected services",flush=True)
-    return {"stage_sha":sha,"source":stage.SOURCE,"old_hashes":old_hashes,"new_hashes":new_hashes}
+    return {"stage_sha":sha,"source":stage.SOURCE,"old_hashes":old_hashes,"new_hashes":new_hashes,
+            "staged_settings":m["settings"],"effective_settings":effective}
+
+def effective_manifest(m,j):
+    expected=stage.reviewed_disabled_settings(m["settings"])
+    require(j["staged_settings"]==m["settings"] and j["effective_settings"]==expected,
+            "reviewed settings transition journal drift")
+    return dict(m,settings=expected)
 
 def save(j,phase):
     record=dict(j,phase=phase)
@@ -272,6 +280,23 @@ def self_test():
                 require([x[1] for x in calls if x[0]=="start"]==[x+"-new" for x in ORDER],"start ordering failed")
             print("SELF_TEST_PASS="+str(fail or "success"))
     print("SELF_TESTS_PASS=5 (mocked orchestration only)")
+    baseline=["20261211_0016","HIGH\t1\t3","LOW\t1\t5","MEDIUM\t1\t6",'game_autopilot_maintenance\t{"paused": true}']
+    expected=["20261211_0016","HIGH\t0\t3","LOW\t0\t5","MEDIUM\t0\t6",baseline[4]]
+    require(stage.reviewed_disabled_settings(baseline)==expected,"disable-only test failed")
+    for idx,bad in ((0,"wrong_revision"),(1,"HIGH\t1\t4"),(2,"LOW\t0\t5"),
+                    (3,"MEDIUM\t1\t7"),(4,'game_autopilot_maintenance\t{"paused": false}')):
+        candidate=list(baseline)
+        candidate[idx]=bad
+        try: stage.reviewed_disabled_settings(candidate)
+        except RuntimeError: pass
+        else: raise RuntimeError("unapproved settings accepted")
+    j={"staged_settings":baseline,"effective_settings":expected}
+    require(effective_manifest({"settings":baseline},j)["settings"]==expected,"journal transition failed")
+    j["effective_settings"]=baseline
+    try: effective_manifest({"settings":baseline},j)
+    except RuntimeError: pass
+    else: raise RuntimeError("journal accepted reactivation")
+    print("SETTINGS_TRANSITION_TESTS_PASS=8")
 
 def interrupted(*_):
     raise KeyboardInterrupt()
@@ -295,14 +320,15 @@ def main():
         if args.mode=="rollback":
             j=json.loads(prior.private(JOURNAL))
             require(j["stage_sha"]==sha and j["source"]==stage.SOURCE and j["phase"] not in ("ROLLED_BACK",),"rollback journal drift")
-            quiet(m)
-            rollback(m,j)
+            current=effective_manifest(m,j)
+            quiet(current)
+            rollback(current,j)
             return
         j=preflight(m,sha)
         if args.mode=="preflight":
             print("PREFLIGHT=PASS\nPRODUCTION_CHANGED=false")
             return
-        switch(m,j)
+        switch(effective_manifest(m,j),j)
         print("PR85_THREE_SERVICES_DEPLOYED=true")
 
 if __name__=="__main__":
