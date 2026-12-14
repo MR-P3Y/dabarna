@@ -1615,7 +1615,7 @@ def _sync_editable_announcement(game_id: int, report: dict, activation: float):
     elif status == "ENDED" and ended:
         text += "🏁 نتیجه: " + html_escape(_end_reason_fa(str(_event_payload(ended).get("end_reason") or "")))
     markup = navigation_keyboard(game_topic_id=topic,game_id=game_id,show_rules=True,show_results=status=="ENDED",show_live=status=="RUNNING")
-    return forum_outbox.sync_announcement(game_id,chat,int(thread),_forum_payload(text,markup,quiet=False),allow_create=allow_create)
+    return forum_outbox.sync_announcement(game_id,chat,int(thread),_forum_payload(text,markup,quiet=False),allow_create=allow_create,terminal=status=="ENDED")
 
 
 def _sync_forum_live(game_id: int, report: dict, activation: float):
