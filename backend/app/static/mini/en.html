@@ -7,7 +7,7 @@
     <script src="./language.js?v=20261124" defer></script>
     <title>Toofan Dabarna Mini App</title>
     <link rel="stylesheet" href="./tracking.css?v=20261125results" />
-    <link rel="stylesheet" href="./styles.css?v=unified-blue-20261123&amp;card-layout=20261211&amp;tourna=20261214&amp;simple-wallet=3&amp;focus-cards-admin=1&amp;cards-overview=1" />
+    <link rel="stylesheet" href="./styles.css?v=unified-blue-20261123&amp;card-layout=20261211&amp;tourna=20261214&amp;simple-wallet=3&amp;focus-cards-admin=1&amp;cards-overview=1&amp;admin-workspace=1" />
     <link rel="stylesheet" href="./ux-v2.css?v=remaining-ux-v1&amp;automation=20261113&amp;editor=20261114&amp;player=20261125results" />
     <link rel="stylesheet" href="./language.css?v=20261124" />
   </head>
@@ -478,22 +478,20 @@
               <button id="refreshAdminBtn" class="small-btn" type="button">Refresh</button>
             </div>
             <p id="adminRoleText" class="hint">Loading access level...</p>
-            <nav class="admin-quick-nav-v2" aria-label="Admin section shortcuts">
-              <button type="button" data-admin-jump="adminOpsDashboard">Dashboard</button>
-              <button type="button" data-admin-jump="adminGamesList">Manual games</button>
-              <button type="button" data-admin-jump="adminDrawModeShell">Number controls</button>
-              <button type="button" data-admin-jump="adminAutopilotList">Autopilot</button>
-              <button type="button" data-admin-jump="adminDepositsList">Deposits</button>
-              <button type="button" data-admin-jump="adminWithdrawsList">Withdrawals</button>
-              <button type="button" data-admin-jump="adminCryptoDepositsList">Crypto deposits</button>
-              <button type="button" data-admin-jump="adminUsersSearchInput">Users</button>
+            <nav id="adminWorkspaceNav" class="admin-quick-nav-v2 admin-workspace-nav" aria-label="Admin workspaces" hidden>
+              <button type="button" data-admin-category="overview" data-admin-jump="adminOpsDashboard" aria-pressed="true"><strong>Overview</strong><small>Service and queue status</small></button>
+              <button type="button" data-admin-category="games" data-admin-jump="adminGamesList" aria-pressed="false"><strong>Games</strong><small>Manual and automatic</small></button>
+              <button type="button" data-admin-category="finance" data-admin-jump="adminDepositsList" aria-pressed="false"><strong>Finance</strong><small>Deposit and withdrawal queues</small></button>
+              <button type="button" data-admin-category="users" data-admin-jump="adminUsersSearchInput" aria-pressed="false"><strong>Users</strong><small>Search and profiles</small></button>
+              <button type="button" data-admin-category="monitoring" data-admin-jump="adminRiskAlertsList" aria-pressed="false"><strong>Monitoring</strong><small>Risk and audit logs</small></button>
+              <button type="button" data-admin-category="super" data-admin-jump="superAdminSection" aria-pressed="false" hidden><strong>Superadmin</strong><small>Settings and access</small></button>
             </nav>
             <details class="quick-guide quick-guide-collapse">
               <summary>Admin panel guide</summary>
               <p id="adminGuideText">Select a game first, then perform actions for that game. Use the shortcuts above for financial reports.</p>
             </details>
 
-            <section class="cards-box admin-ops-dashboard admin-ops-dashboard-v11 mt-12" aria-labelledby="adminOpsHeading">
+            <section data-admin-workspace="overview" class="cards-box admin-ops-dashboard admin-ops-dashboard-v11 mt-12" hidden aria-labelledby="adminOpsHeading">
               <div class="admin-ops-head-v11">
                 <div class="admin-ops-head-copy">
                   <span class="admin-ops-eyebrow">Dabarna control room • Version 1.2</span>
@@ -518,7 +516,7 @@
               </nav>
             </section>
 
-            <div class="admin-game-mode-picker" aria-label="Game execution mode">
+            <div data-admin-workspace="games" class="admin-game-mode-picker" hidden aria-label="Game execution mode">
               <button id="adminGameModeManualBtn" class="admin-game-mode-card active" type="button" data-admin-game-mode="MANUAL">
                 <span class="admin-game-mode-icon">🎮</span>
                 <span>
@@ -535,7 +533,7 @@
               </button>
             </div>
 
-            <section id="adminAutoModeSection" class="admin-game-mode-section hidden">
+            <section id="adminAutoModeSection" class="admin-game-mode-section hidden" data-admin-workspace="games" hidden>
               <div class="cards-box">
                 <div class="cards-box-head">
                   <div>
@@ -571,7 +569,7 @@
               </div>
             </section>
 
-            <section id="adminManualModeSection" class="admin-game-mode-section">
+            <section id="adminManualModeSection" class="admin-game-mode-section" data-admin-workspace="games" hidden>
               <details class="cards-box simple-details admin-create-disclosure">
               <summary id="adminCreateTitle">Create manual game</summary>
               <p id="adminCreateHint" class="hint">This game is created and controlled by an admin; existing game management features remain available.</p>
@@ -818,7 +816,7 @@
             </section>
 
             <div class="admin-accordion mt-12">
-              <details class="accordion-item">
+              <details class="accordion-item" data-admin-workspace="monitoring" hidden>
                 <summary class="accordion-head">
                   <h3>Risk alerts</h3>
                   <span class="accordion-icon">▾</span>
@@ -828,7 +826,7 @@
                 </div>
               </details>
 
-              <details class="accordion-item">
+              <details class="accordion-item" data-admin-workspace="monitoring" hidden>
                 <summary class="accordion-head">
                   <h3>Admin action log</h3>
                   <span class="accordion-icon">▾</span>
@@ -838,7 +836,7 @@
                 </div>
               </details>
 
-              <details class="accordion-item">
+              <details class="accordion-item" data-admin-workspace="finance" hidden>
                 <summary class="accordion-head">
                   <h3 id="adminDepositsTitle">Pending deposits</h3>
                   <span class="accordion-icon">▾</span>
@@ -848,7 +846,7 @@
                 </div>
               </details>
 
-              <details class="accordion-item">
+              <details class="accordion-item" data-admin-workspace="finance" hidden>
                 <summary class="accordion-head">
                   <h3>Crypto deposits needing review</h3>
                   <span class="accordion-icon">▾</span>
@@ -859,7 +857,7 @@
                 </div>
               </details>
 
-              <details class="accordion-item">
+              <details class="accordion-item" data-admin-workspace="finance" hidden>
                 <summary class="accordion-head">
                   <h3 id="adminWithdrawsTitle">Withdrawal management</h3>
                   <span class="accordion-icon">▾</span>
@@ -869,7 +867,7 @@
                 </div>
               </details>
 
-              <details class="accordion-item">
+              <details class="accordion-item" data-admin-workspace="users" hidden>
                 <summary class="accordion-head">
                   <h3 id="adminUsersTitle">Manage users</h3>
                   <span class="accordion-icon">▾</span>
@@ -890,7 +888,7 @@
                 </div>
               </details>
 
-              <details id="superAdminSection" class="accordion-item hidden">
+              <details id="superAdminSection" class="accordion-item hidden" data-admin-workspace="super" hidden>
                 <summary class="accordion-head">
                   <h3 id="superAdminTitle">Superadmin management center</h3>
                   <span class="accordion-icon">▾</span>
@@ -1258,6 +1256,6 @@
     <div id="miniToast" class="mini-toast hidden" role="status" aria-live="polite"></div>
 
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <script src="./app.en.js?v=remaining-ux-v1&amp;automation=20261113&amp;crypto-history=20261113&amp;editor=20261114&amp;players=1&amp;numbering=1&amp;player=20261125results&amp;autopilot-control=20261209-maintenance&amp;lifecycle=20261211&amp;card-intervals=20261211&amp;tourna=20261214&amp;simple-wallet=3&amp;focus-cards-admin=1&amp;cards-overview=1" type="module"></script>
+    <script src="./app.en.js?v=remaining-ux-v1&amp;automation=20261113&amp;crypto-history=20261113&amp;editor=20261114&amp;players=1&amp;numbering=1&amp;player=20261125results&amp;autopilot-control=20261209-maintenance&amp;lifecycle=20261211&amp;card-intervals=20261211&amp;tourna=20261214&amp;simple-wallet=3&amp;focus-cards-admin=1&amp;cards-overview=1&amp;admin-workspace=1" type="module"></script>
   </body>
 </html>
