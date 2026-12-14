@@ -48,6 +48,9 @@ def live_baseline(manifest):
 
 def build(role, ref, live, source_image, scratch):
     files, hashes = [], {}
+    runtime_changes = {row[2:] for row in docker("diff", live["Id"]).decode().splitlines()}
+    require(not runtime_changes.intersection("/app/" + name for name in SOURCES[role]),
+            f"{role}: writable-layer source changes require review")
     for i, name in enumerate(SOURCES[role]):
         dest = "/app/" + name
         read = ("run", "--rm", "--pull=never", "--network=none", "--read-only", "--user", "0:0")
@@ -101,10 +104,14 @@ def targets(work, ref, manifest, originals):
             tag, cid, hashes = build(role, ref, old, record["tag"], scratch)
             stage.stage(role, old["Image"], cid, hashes, old["Config"]["User"], scratch)
         name = old["Name"].lstrip("/")
-        temp = f"{name}-tourna-candidate"
+        temp = f"{name}-tourna-{ref[:8]}"
         project = f"davarna-tourna-{role}-{ref[:8]}"
         config = json.loads(preview.read_text())
-        config["services"][record["service"]].update(image=tag, container_name=temp)
+        production = stage.qa.compose(path, Path("/dev/null"), preview)
+        endpoints = old["NetworkSettings"]["Networks"]
+        networks = {key: {"aliases": endpoints[value["name"]].get("Aliases") or []}
+                    for key, value in production.get("networks", {}).items()}
+        config["services"][record["service"]].update(image=tag, container_name=temp, networks=networks)
         override = work / f"{role}-override.json"
         override.write_text(json.dumps(config))
         require(not docker("ps", "-aq", "--filter", "label=com.docker.compose.project=" + project).strip(),
