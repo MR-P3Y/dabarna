@@ -93,6 +93,10 @@ try {
         {path:"/mini-api/deposits/123/receipt",body:null},
       ]);
 
+      // The flow may be hidden by async wallet refresh; open it explicitly.
+      await page.evaluate(() => qa.switchToView("wallet"));
+      await page.locator('.wallet-jump-btn[data-target="deposit"]').click();
+
       // The form must NOT create a deposit without a receipt.
       await page.locator("#depositAmountInput").fill("60000");
       const beforeMissingReceipt = submits.length;
