@@ -137,6 +137,28 @@ try {
       const ownLabel = page.locator("#cardsActiveList .card-pro").first().locator(".winner-kind-pill");
       assert.match(await ownLabel.textContent(),language === "en" ? /Your card won Tourna/ : /کارت شما برنده/);
       await layout(first,a);
+      // Valid stable v2 card fixture: LINE focus uses server Tourna for both sources.
+      for (const source of ["MANUAL","SYSTEM"]) {
+        game.execution_source = source;
+        eventId++;
+        await page.evaluate(snap => qa.enterCardFocus(snap),snapshot());
+        await page.locator("#focusReadout").waitFor({state:"visible"});
+        await layout(focus,a);
+        assert.match(await page.locator("#focusRows").innerText(),language === "en" ? /Row/ : /ردیف/);
+        assert.equal((await page.locator("#focusRows").innerText()).split(" · ").length,3);
+        assert.match(await page.locator("#focusTourna").textContent(),/Be•••/);
+        await page.locator("#exitCardFocus").click();
+      }
+      const history = page.locator("details:has(#cardsHistoryList)");
+      const wins = page.locator("details:has(#cardsWinsTimeline)");
+      assert.equal(await history.getAttribute("open"),null);
+      assert.equal(await wins.getAttribute("open"),null);
+      await history.locator("summary").click();
+      assert.notEqual(await history.getAttribute("open"),null);
+      await history.locator("summary").click();
+      await wins.locator("summary").click();
+      await page.locator("#winsGameFilter").waitFor({state:"visible"});
+      await wins.locator("summary").click();
       tourna=[];
       eventId++;
       await page.waitForFunction(() => !document.querySelector("#cardsActiveList .tourna-result"));

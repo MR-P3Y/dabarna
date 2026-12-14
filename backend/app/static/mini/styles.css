@@ -7762,3 +7762,18 @@ html[data-theme="light"] .mini-card-grid.v2 .num-chip.empty-cell {
   color: var(--text-muted, inherit);
 }
 #gamesList .game-rule-brief strong { color: inherit; }
+
+
+/* PR80 candidate: focus mode and progressive disclosure, without changing game or finance logic. */
+#cardFocus[hidden], #focusRows[hidden], #focusTourna[hidden] { display: none; }
+#cardFocus > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+#cardFocus .focus-number { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .65rem; }
+#focusLastNumber { font-size: clamp(2rem, 8vw, 3rem); font-variant-numeric: tabular-nums; }
+#focusCardSelect { display: block; width: 100%; min-height: 44px; margin-block: .4rem .8rem; }
+#focusRecent { display: inline-flex; flex-wrap: wrap; gap: .4rem; }
+#focusRecent bdi { padding: .2rem .4rem; border: 1px solid var(--theme-line); border-radius: .4rem; }
+#focusRows { line-height: 1.8; }
+#view-cards .cards-secondary > summary, #view-admin .admin-create-disclosure > summary { min-height: 44px; box-sizing: border-box; }
+#view-cards .active-game-meta [data-focus-game], #view-admin .admin-quick-nav-v2 button, #exitCardFocus { min-height: 44px; }
+#view-admin .admin-quick-nav-v2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: .4rem; }
+#view-cards .cards-secondary[open] > summary, #view-admin .admin-create-disclosure[open] > summary { border-bottom: 1px solid var(--theme-line); margin-bottom: .6rem; }
