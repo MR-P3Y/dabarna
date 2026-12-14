@@ -15,7 +15,7 @@ const server = http.createServer((req,res) => {
   if (["app.js","app.en.js"].includes(name)) {
     body = body.toString().replace("boot().catch((err) => {","Promise.resolve().catch((err) => {")
       .replace("  let authOk = false;","  hideSplash(); return;\n  let authOk = false;")
-      + "\nwindow.qa={boot,state,refreshCards,enterCardFocus,switchToView,handleMiniSocketMessage,openLiveGame,openHistoryModalForGame,openAdminWinnerCardModal,showAdminWinnerPopup,renderAdminAutopilotConfig,showAdminWorkspace,syncAdminWorkspaceAccess,jumpToAdminSectionV2};";
+      + "\nwindow.qa={boot,state,refreshCards,enterCardFocus,switchToView,handleMiniSocketMessage,openLiveGame,openHistoryModalForGame,openForumGameLink,openAdminWinnerCardModal,showAdminWinnerPopup,renderAdminAutopilotConfig,showAdminWorkspace,syncAdminWorkspaceAccess,jumpToAdminSectionV2};";
   }
   res.end(body);
 });
@@ -248,6 +248,17 @@ try {
       });
       await checkWorkspace("overview");
       assert.equal(await page.locator("#superAdminSection").isVisible(),false);
+      assert.equal(await page.evaluate(() => qa.openForumGameLink("bad")),false);
+      await page.evaluate(() => {qa.state.authReady=false;});
+      assert.equal(await page.evaluate(() => qa.openForumGameLink("50")),false);
+      await page.evaluate(() => {qa.state.authReady=true;});
+      assert.equal(await page.evaluate(() => qa.openForumGameLink("50")),true);
+      assert.equal(await page.evaluate(() => qa.state.selectedGameId),50);
+      game.status="ENDED";
+      assert.equal(await page.evaluate(() => qa.openForumGameLink("50")),true);
+      assert.equal(await page.locator("#historyModal").getAttribute("aria-hidden"),"false");
+      await page.locator("#historyCloseBtn").click();
+      game.status="RUNNING";
       await page.evaluate(() => qa.switchToView("cards",{skipCardsRefresh:true}));
       assert.deepEqual(errors,[]);
       console.log(`PASS ${language}: active cards, refresh, focus WebSocket, theme, history, winner grid and mismatch rejection`);
