@@ -35,7 +35,7 @@ def connection():
         )""")
         db.execute("""CREATE TABLE IF NOT EXISTS announcement (
             game_id INTEGER PRIMARY KEY, desired TEXT NOT NULL,
-            revision INTEGER NOT NULL DEFAULT 0
+            revision INTEGER NOT NULL DEFAULT 0, terminal INTEGER NOT NULL DEFAULT 0
         )""")
         db.execute("""CREATE TABLE IF NOT EXISTS live_state (
             game_id INTEGER PRIMARY KEY, numbers TEXT NOT NULL
@@ -77,7 +77,7 @@ def has_announcement(game_id):
         return db.execute("SELECT 1 FROM announcement WHERE game_id=?", (game_id,)).fetchone() is not None
 
 
-def sync_announcement(game_id, chat, thread, payload, *, allow_create):
+def sync_announcement(game_id, chat, thread, payload, *, allow_create, terminal=False):
     """Update an unsent original or schedule an edit to its exact returned ID."""
     gid = int(game_id)
     key = f"announcement:{gid}"
@@ -90,14 +90,14 @@ def sync_announcement(game_id, chat, thread, payload, *, allow_create):
             if not allow_create:
                 return False
             _insert(db, key, chat, thread, payload)
-            db.execute("INSERT INTO announcement(game_id,desired) VALUES(?,?)", (gid, desired))
+            db.execute("INSERT INTO announcement(game_id,desired,terminal) VALUES(?,?,?)", (gid, desired, int(terminal)))
             return True
         if not state or (row["chat_id"],row["thread_id"]) != (int(chat),int(thread)):
             raise RuntimeError("announcement destination or state drift")
         if state["desired"] == desired:
             return True
         revision = state["revision"] + 1
-        db.execute("UPDATE announcement SET desired=?,revision=? WHERE game_id=?", (desired,revision,gid))
+        db.execute("UPDATE announcement SET desired=?,revision=?,terminal=? WHERE game_id=?", (desired,revision,int(terminal),gid))
         if row["status"] == "pending":
             db.execute("UPDATE jobs SET payload=? WHERE job_key=?", (desired,key))
         elif row["status"] == "sent" and row["message_id"]:
@@ -147,8 +147,11 @@ def sync_live(game_id, chat, thread, numbers, correction_jobs, number_payload, *
 
 def pending_announcement_games():
     with connection() as db:
-        return {int(row["job_key"].split(":")[1]) for row in db.execute(
+        pending = {int(row["job_key"].split(":")[1]) for row in db.execute(
             "SELECT job_key FROM jobs WHERE status='pending' AND (job_key LIKE 'announcement:%' OR job_key LIKE 'announcement-edit:%')")}
+        # An original sent before an outage still requires terminal reconciliation.
+        pending.update(int(row["game_id"]) for row in db.execute("SELECT game_id FROM announcement WHERE terminal=0"))
+        return pending
 
 
 def stats():
