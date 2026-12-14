@@ -7699,3 +7699,25 @@ html[data-theme="light"] .mini-card-grid.v2 .num-chip.empty-cell {
     border-radius: 4px;
   }
 }
+
+.tourna-result {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .3rem .65rem;
+  margin-block: .45rem;
+  padding: .5rem .7rem;
+  border-inline-start: .2rem solid #b7791f;
+  border-radius: .4rem;
+  background: color-mix(in srgb, #b7791f 14%, transparent);
+  font-size: .85rem;
+}
+
+.tourna-result small { font-size: .8rem; }
+.tourna-fresh { animation: tourna-highlight 2.5s ease-out; }
+@keyframes tourna-highlight {
+  from { background: color-mix(in srgb, #b7791f 45%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tourna-fresh { animation: none; }
+}

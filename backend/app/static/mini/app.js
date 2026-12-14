@@ -3010,6 +3010,21 @@ function renderLiveEvents(events, { notifyFresh = false, notifyAfterId = 0, game
   }
 }
 
+function liveTournaRows(snapshot) {
+  if (liveStatus(snapshot) !== "RUNNING" || snapshot?.state?.game_rule === "FULL_CARD") return [];
+  return Array.isArray(snapshot?.state?.live_tourna) ? snapshot.state.live_tourna : [];
+}
+
+function renderTournaResult(rows, fresh = false) {
+  if (!rows.length) return "";
+  const winners = rows.map(row =>
+    `<span>کارت <bdi>${safeText(row.card)}</bdi> · <bdi>${safeText(row.alias)}</bdi></span>`
+  ).join("");
+  return `<div class="tourna-result${fresh ? " tourna-fresh" : ""}"${fresh ? ' role="status"' : ""}>
+    <strong>🏆 تورنا ثبت شد</strong>${winners}<small>بازی ادامه دارد</small>
+  </div>`;
+}
+
 function renderLive(snapshot, options = {}) {
   const stateBox = getEl("liveState");
   if (!stateBox) return;
@@ -3036,6 +3051,9 @@ function renderLive(snapshot, options = {}) {
         .join("")
     : '<div class="empty">هنوز عددی اعلام نشده است.</div>';
 
+  const tourna = liveTournaRows(snapshot);
+  const freshTourna = Boolean(options.notifyFresh && prevLast !== undefined && tourna.length &&
+    !stateBox.querySelector(".tourna-result"));
   stateBox.innerHTML = `
     <div id="liveWinnerBanner"></div>
     <div class="live-main live-main-pro">
@@ -3050,6 +3068,7 @@ function renderLive(snapshot, options = {}) {
           <div class="${lastNumberClass}">${safeText(lastNow ?? "-")}</div>
         </div>
       </div>
+      ${renderTournaResult(tourna, freshTourna)}
       <div class="live-called-grid">${calledGrid}</div>
     </div>
   `;
@@ -3908,6 +3927,7 @@ function renderCardsActive(activeGames) {
       const freshSet = new Set((g.freshNumbers || []).map((x) => Number(x)));
       const calledTail = (g.calledNumbers || []).slice(-20);
       const calledTailText = calledTail.length ? calledTail.join("، ") : "هنوز عددی اعلام نشده";
+      const tourna = liveTournaRows(g.snapshot);
       return `
         <div class="active-game-block game-emphasis-block active-game-block-ux21" data-game-id="${g.gameId}">
           <div class="active-game-head">
@@ -3920,6 +3940,7 @@ function renderCardsActive(activeGames) {
             </div>
           </div>
           <div class="history-meta">اعداد اعلام‌شده: ${safeText(calledTailText)}</div>
+          ${renderTournaResult(tourna)}
           <div class="cards-active-grid">
             ${g.cards
               .map((c) => {
@@ -3946,7 +3967,8 @@ function renderCardsActive(activeGames) {
                       <strong>کارت ${safeText(c.display_serial || c.card_id)}</strong>
                       <span>${safeText(formatFaDateTime(c.created_at))}</span>
                     </div>
-                    ${winnerLabel}
+                    ${tourna.some(row => Number(row.my_card_id) === Number(c.card_id))
+                      ? '<span class="winner-kind-pill">کارت شما برندهٔ تورنا شد</span>' : winnerLabel}
                     <div class="card-progress card-progress-v2">
                       <span>${safeText(progress.label)}</span>
                       <small class="card-progress-rule">${safeText(progress.ruleHint)}</small>

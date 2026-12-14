@@ -15,7 +15,7 @@ const server = http.createServer((req,res) => {
   if (["app.js","app.en.js"].includes(name)) {
     body = body.toString().replace("boot().catch((err) => {","Promise.resolve().catch((err) => {")
       .replace("  let authOk = false;","  hideSplash(); return;\n  let authOk = false;")
-      + "\nwindow.qa={boot,state,refreshCards,enterCardFocus,switchToView,handleMiniSocketMessage,openHistoryModalForGame,openAdminWinnerCardModal,showAdminWinnerPopup,renderAdminAutopilotConfig};";
+      + "\nwindow.qa={boot,state,refreshCards,enterCardFocus,switchToView,handleMiniSocketMessage,openLiveGame,openHistoryModalForGame,openAdminWinnerCardModal,showAdminWinnerPopup,renderAdminAutopilotConfig};";
   }
   res.end(body);
 });
@@ -26,12 +26,12 @@ const a = [2,12,0,32,42,0,0,0,87,0,16,28,0,0,0,60,70,88,9,18,0,0,49,55,65,0,0];
 const b = [0,11,23,0,0,59,0,74,85,0,17,25,34,0,0,62,78,0,4,0,0,36,40,0,64,0,86];
 const cards = [a,b].map((numbers,i) => ({card_id:i+1,game_id:50,game_status:"RUNNING",display_serial:i+1,numbers}));
 const game = {id:50,status:"RUNNING",game_rule:"FULL_CARD",card_layout_version:2};
-let eventId = 0, called = [], mismatch = false;
+let eventId = 0, called = [], mismatch = false, tourna = [];
 function snapshot() {
   const variant = a.slice();
   // Exchange a blank and a number in the same column while keeping a valid card shape.
   [variant[0],variant[9],variant[2],variant[11]] = [0,2,28,0];
-  return {game,state:{...game,called_numbers:called,last_number:called.at(-1),row_winner_card_ids:[1]},
+  return {game,state:{...game,called_numbers:called,last_number:called.at(-1),row_winner_card_ids:[1],live_tourna:tourna},
     last_event_id:eventId,my_cards:mismatch ? [{...cards[0],numbers:variant},cards[1]] : cards};
 }
 async function layout(grid, expected) {
@@ -54,7 +54,7 @@ async function layout(grid, expected) {
 }
 try {
   for (const language of ["fa","en"]) {
-    eventId=0; called=[]; mismatch=false;
+    eventId=0; called=[]; mismatch=false; tourna=[]; game.game_rule='FULL_CARD';
     const page = await browser.newPage({viewport:{width:390,height:844}});
     const errors = [];
     const layoutErrors = [];
@@ -113,6 +113,36 @@ try {
       await layout(focus,a);
       assert.equal(await focus.locator(".num-chip.called").count(),called.filter(n => a.includes(n)).length);
       await page.locator("#exitCardFocus").click();
+      game.game_rule = "LINE";
+      await page.evaluate(() => qa.openLiveGame(50,{announce:false}));
+      tourna = [{card:1, alias:"Al•••", my_card_id:1}, {card:73, alias:"Be•••", my_card_id:null}];
+      const deliver = snap => page.evaluate(snap => qa.handleMiniSocketMessage({
+        data:JSON.stringify({type:"live_snapshot",game_id:50,snapshot:snap})
+      }),snap);
+      eventId++;
+      await deliver(snapshot());
+      const liveTourna = page.locator("#liveState .tourna-result");
+      assert.equal(await liveTourna.count(),1);
+      assert.match(await liveTourna.textContent(),language === "en" ? /Game continues/ : /بازی ادامه دارد/);
+      assert.match(await liveTourna.textContent(),/Be•••/);
+      assert.equal(await page.locator("#liveState .tourna-fresh").count(),1);
+      await deliver(snapshot());
+      assert.equal(await page.locator("#liveState .tourna-fresh").count(),0);
+      await page.evaluate(async () => {
+        qa.switchToView("cards",{skipCardsRefresh:true});
+        await qa.refreshCards({silent:true});
+      });
+      const cardsTourna = page.locator("#cardsActiveList .tourna-result");
+      assert.match(await cardsTourna.textContent(),/Be•••/);
+      const ownLabel = page.locator("#cardsActiveList .card-pro").first().locator(".winner-kind-pill");
+      assert.match(await ownLabel.textContent(),language === "en" ? /Your card won Tourna/ : /کارت شما برنده/);
+      await layout(first,a);
+      tourna=[];
+      eventId++;
+      await page.waitForFunction(() => !document.querySelector("#cardsActiveList .tourna-result"));
+      await deliver(snapshot());
+      assert.equal(await liveTourna.count(),0);
+      game.game_rule = "FULL_CARD";
       await page.evaluate(() => qa.openHistoryModalForGame(50));
       await layout(page.locator("#historyModal .mini-card-grid").first(),a);
       await page.locator("#historyCloseBtn").click();
