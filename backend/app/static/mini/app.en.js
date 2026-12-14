@@ -3260,6 +3260,25 @@ async function syncAutoLiveGame(gameItems, isCurrent) {
   renderLiveSnapshot(snapshot, gid, { select: true });
 }
 
+async function openForumGameLink(raw) {
+  const value = String(raw || "");
+  const gid = /^[1-9][0-9]{0,15}$/.test(value) ? Number(value) : 0;
+  if (!state.authReady || !Number.isSafeInteger(gid) || gid <= 0) return false;
+  const account = state.currentUserId;
+  const snapshot = await apiFetch(`/mini-api/games/${gid}/snapshot?events_limit=${LIVE_EVENTS_LIMIT}`);
+  if (account !== state.currentUserId || !state.authReady) return false;
+  if (Number(snapshot?.game?.id) !== gid) throw new Error("Game identity mismatch");
+  switchToView("games");
+  if (isTerminalLiveStatus(liveStatus(snapshot))) {
+    await openHistoryModalForGame(gid, {source:"forum"});
+    return true;
+  }
+  if (!renderLiveSnapshot(snapshot,gid,{select:true,hydrateAdmin:true,startPolling:true})) {
+    throw new Error("Game details unavailable");
+  }
+  return true;
+}
+
 async function openLiveGame(gameId, options = {}) {
   const gid = Number(gameId);
   const openSerial = ++liveOpenSerial;
@@ -4117,11 +4136,15 @@ async function openHistoryModalForGame(gameId, { cardId = 0, source = "history" 
     const colWinnerSet = new Set((st.col_winner_card_ids || []).map((x) => Number(x)));
     const gameRule = String(st.game_rule || snapshot?.game?.game_rule || "LEGACY").toUpperCase();
 
-    titleEl.textContent = source === "wins" ? `Game win details ${gameDisplayRef(gid)}` : `Game card details ${gameDisplayRef(gid)}`;
+    titleEl.textContent = source === "forum" ? `Game details ${String(snapshot?.game?.display_code || gameDisplayRef(gid))}` : source === "wins" ? `Game win details ${gameDisplayRef(gid)}` : `Game card details ${gameDisplayRef(gid)}`;
     metaEl.textContent = `Status: ${statusLabel(st.status || snapshot?.game?.status)} — Called numbers: ${calledNumbers.length}`;
 
     if (!shownCards.length) {
-      bodyEl.innerHTML = "<div class=\"empty\">No cards found for this game.</div>";
+      if (source === "forum") {
+        bodyEl.innerHTML = `<div class="history-modal-head">Called numbers: <strong>${safeText(calledNumbers.join(", ") || "—")}</strong><br>Total prize: <strong>${safeText(toman(st.prize_pool ?? snapshot?.game?.prize_pool ?? 0))}</strong></div>`;
+      } else {
+        bodyEl.innerHTML = "<div class=\"empty\">No cards found for this game.</div>";
+      }
       return;
     }
 
@@ -11201,13 +11224,11 @@ async function boot() {
   setInterval(() => renderAdminAutoDraw(), 1000);
 
   const rawGameLink = new URLSearchParams(window.location.search).get("game_id") || "";
-  const linkedGame = /^[1-9][0-9]{0,15}$/.test(rawGameLink) ? Number(rawGameLink) : 0;
-  const validLink = state.authReady && Number.isSafeInteger(linkedGame) && linkedGame > 0;
   const current = document.querySelector(".nav-btn.active")?.getAttribute("data-view") || "games";
-  switchToView(validLink ? "games" : current);
-  if (validLink) {
+  switchToView(current);
+  if (rawGameLink) {
     try {
-      await openLiveGame(linkedGame, { announce: false });
+      await openForumGameLink(rawGameLink);
     } catch (_) {
       setHint("liveActionHint", "This game is unavailable. Check the game list.", "error");
     }
