@@ -37,6 +37,7 @@ from bot.services.user_topics import (
 )
 from bot.services.user_forum_navigation import navigation_keyboard
 from bot.services.lifecycle_delivery import deliver_lifecycle_event
+from bot.services.public_rules import cancellation_notice_text
 from bot.services.notify_store import (
     get_event_marker,
     get_last_seen_count,
@@ -1520,6 +1521,39 @@ async def _queue_prize_notifications(
             await queue.put(_SendJob(game_id=game_id, user_id=int(admin_uid), text=admin_text))
 
 
+async def _process_public_cancellation(bot: Bot, *, game_id: int, report: dict, event: dict, is_first_seen: bool, activation_ts: float) -> None:
+    game = report.get("game") or {}
+    if not _is_user_forum_game(report) or str(game.get("status") or "").upper() != "ENDED":
+        return
+    created_ts = _event_created_ts(event)
+    # Never publish historical free-text reasons written before this feature.
+    if created_ts is None or created_ts < activation_ts:
+        return
+    payload = _event_payload(event)
+    if payload.get("status_before") != "LOBBY" or payload.get("status_after") != "ENDED":
+        return
+    topic = _to_int(game.get("tg_topic_id"), 0)
+    if topic <= 0 or game_topic_name_for_id(topic) is None:
+        logger.warning("cancel notice: unconfigured game topic game=%s", game_id)
+        return
+    text = cancellation_notice_text(game.get("display_code") or game_id, user_game_topic_title(topic), payload)
+    markup = navigation_keyboard(game_topic_id=topic, show_rules=True)
+    await deliver_lifecycle_event(
+        game_id=game_id, event_key="GAME_CANCEL_NOTICE_LANE", legacy_event_key=None,
+        event=event, is_first_seen=False,
+        send=lambda: send_to_game_topic(bot, game_topic_id=topic, text=text,
+                                      parse_mode="HTML", reply_markup=markup, disable_notification=False),
+    )
+    results_topic = user_topic_id("results")
+    if results_topic and results_topic != topic:
+        await deliver_lifecycle_event(
+            game_id=game_id, event_key="GAME_CANCEL_NOTICE_RESULTS", legacy_event_key=None,
+            event=event, is_first_seen=False,
+            send=lambda: send_to_user_topic(bot, name="results", text=text,
+                                           parse_mode="HTML", reply_markup=markup, disable_notification=True),
+        )
+
+
 async def _process_game_lifecycle_reports(
     bot: Bot, *, game_id: int, report: dict,
     runtime_started_ts: float, is_first_seen: bool,
@@ -1530,8 +1564,19 @@ async def _process_game_lifecycle_reports(
     survives restart. The persisted legacy marker avoids historical replay
     during migration from the previous all-or-nothing notifier.
     """
-    _ = runtime_started_ts
     events = report.get("events") or []
+    cancelled = _latest_event(events, "GAME_LOBBY_CLOSED")
+    if cancelled:
+        activation_key = "public_cancel_notice_activation_ts_v1"
+        stored = get_meta_marker(activation_key, "")
+        if not stored:
+            stored = str(runtime_started_ts)
+            set_meta_marker(activation_key, stored)
+        await _process_public_cancellation(
+            bot, game_id=game_id, report=report, event=cancelled,
+            is_first_seen=is_first_seen, activation_ts=float(stored),
+        )
+        return  # A closed lobby is not a normal game completion.
 
     created = _latest_event(events, "GAME_CREATED")
     if created:
