@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """PR84/85 overlay build, no production service stopped/started or replaced."""
 import fcntl
+import difflib
 import importlib.util
 import json
 import os
@@ -37,6 +38,9 @@ CORE_LIVE_SHA = "e570cebdffe628b54f11236e5fc2a95a48b16f671034fd2e703ca212af4445d
 CORE_BASE_SHA = "cce6ca4bd1fac05252536a4689e90a6eecb14aac8c2c22854a2bb1415a0b91cb"
 CORE_FEATURE_SHA = "83b18612aea88db0f0b0870031bf0358f4701d3cbf86c158b75f958f1308633a"
 CORE_MERGED_SHA = "bcf898cab5478b33475cebaca95e66b30f833a718e824ae6fa5e481111d15214"
+BOT_PR77_MANIFEST = Path("/root/pr77-stage.SzlqXc/review-final/manifest.json")
+BOT_PR77_JOURNAL = Path("/root/pr77-cutover-c8e4f525dc34-retry1/cutover.json")
+BOT_PR77_REF = "c8e4f525dc3472e0eb3ae89a87eec132caa15b9c"
 ADDED = {"davarna-bot/bot/services/forum_outbox.py","davarna-bot/bot/services/public_rules.py"}
 QA = {".github/workflows/pr79-mini-qa.yml",".github/workflows/telegram-public-contract.yml",
       "dev/qa/card-stability-browser.mjs","dev/qa/forum-outbox-test.py","dev/qa/telegram-rules-notices-test.py"}
@@ -80,6 +84,59 @@ def merge_verified_core(current, live, base, feature):
         compile(merged.stdout,CORE_SOURCE,"exec")
         print("PASS: verified PR78 Core journal and exact nonconflicting PR85 merge",flush=True)
         return merged.stdout
+
+
+def bot_provenance(current):
+    raw = prior.private(BOT_PR77_MANIFEST)
+    m = json.loads(raw)
+    j = json.loads(prior.private(BOT_PR77_JOURNAL))
+    record, target = m["roles"]["bot"], j["targets"]["bot"]
+    require(m["ref"] == BOT_PR77_REF and j["phase"] == "DEPLOYED"
+            and j["manifest_sha"] == prior.digest(raw), "PR77 Bot journal/manifest drift")
+    require((target["new"],record["image_id"],target["image"])
+            == (current["Id"],current["Image"],current["Image"]), "PR77 Bot identity drift")
+    print("PASS: exact deployed PR77 Bot image and container identity",flush=True)
+    return record["hashes"]
+
+
+def normalized(data):
+    return data.replace(b"\\r\\n",b"\\n")
+
+
+def audit_bot_file(src,dst,live,base,feature,recorded):
+    """Only automatic byte-equivalent newline normalization. Other drift is diagnostic."""
+    h = prior.digest(live)
+    before, old, updated = map(normalized,(live,base,feature))
+    rec = recorded.get(dst)
+    require(rec is None or rec == h,"PR77 recorded Bot file hash drift: "+src)
+    if live == base:
+        print("BOT_AUDIT "+src+" EXACT",flush=True)
+        return feature, None
+    if before == old:
+        print("BOT_AUDIT "+src+" LINE_ENDINGS_ONLY",flush=True)
+        return feature, {"kind":"LINE_ENDINGS_ONLY","live":h,"base":prior.digest(base),
+                         "feature":prior.digest(feature)}
+    print("BOT_AUDIT "+src+" CONTENT_DRIFT",flush=True)
+    print("  LIVE_SHA256="+h+" BASE_SHA256="+prior.digest(base)+" FEATURE_SHA256="+prior.digest(feature),flush=True)
+    print("  PR77_RECORDED_HASH="+str(rec or "INHERITED_FROM_APPROVED_IMAGE"),flush=True)
+    # No source text or configuration printed. Report size and dry-run merge.
+    opcodes = difflib.SequenceMatcher(None,old.splitlines(),before.splitlines(),autojunk=False).get_opcodes()
+    print("  DIFF_HUNKS="+str(sum(1 for op,*_ in opcodes if op!="equal")),flush=True)
+    with tempfile.TemporaryDirectory(prefix="pr85-bot-audit-") as directory:
+        p = Path(directory)
+        for label,data in (("live",before),("base",old),("feature",updated)):
+            (p/label).write_bytes(data)
+        merged = subprocess.run(["git","merge-file","-p",str(p/"live"),str(p/"base"),str(p/"feature")],
+                                capture_output=True,timeout=30)
+        print("  MERGE_EXIT_CODE="+str(merged.returncode),flush=True)
+        if merged.returncode==0:
+            try:
+                compile(merged.stdout,src,"exec")
+            except SyntaxError:
+                print("  MERGED_PYTHON_SYNTAX=FAIL",flush=True)
+            else:
+                print("  MERGED_PYTHON_SYNTAX=PASS MERGED_SHA256="+prior.digest(merged.stdout),flush=True)
+    return None, {"kind":"CONTENT_DRIFT","live":h,"base":prior.digest(base),"feature":prior.digest(feature)}
 
 
 def check_runtime():
@@ -133,6 +190,8 @@ def main():
         require(shutil.disk_usage(root).free >= 2*1024**3,"less than 2 GiB free in Docker storage")
         # Validate all originals and image contracts before building anything.
         plans = {}
+        bot_audit = {}
+        bot_unreviewed = []
         existing = set(dock("image","ls","--format","{{.Repository}}:{{.Tag}}").decode().splitlines())
         roles = {"davarna-backend":"core","davarna-player-ui-pr70":"player","davarna-bot":"bot"}
         for name, files in FILES.items():
@@ -143,6 +202,7 @@ def main():
             tag = "dabarna-" + ("bot" if roles[name]=="bot" else "backend") + ":pr85-" + roles[name] + "-" + SOURCE[:12]
             require(tag not in existing,"candidate image already exists: "+tag)
             assets = {}
+            recorded = bot_provenance(current) if name=="davarna-bot" else {}
             for src,dst in files.items():
                 target = PurePosixPath(dst)
                 for mount in current["Mounts"]:
@@ -159,7 +219,7 @@ def main():
                     require(live_sha==prior.digest(image_bytes),"live differs from base image: "+name+" "+src)
                     if src == CORE_SOURCE and name == "davarna-backend":
                         require(live_sha==CORE_LIVE_SHA,"unreviewed Core drift")
-                    else:
+                    elif name != "davarna-bot":
                         require(image_bytes==old,"source drift: "+name+" "+src)
                     meta_path = dst
                 meta = isolated(base_tag,"stat","-c","%u:%g %a",meta_path).decode().strip()
@@ -168,12 +228,23 @@ def main():
                 new = git("show",SOURCE+":"+src)
                 if src == CORE_SOURCE and name == "davarna-backend":
                     new = merge_verified_core(current,image_bytes,old,new)
+                elif name == "davarna-bot" and src not in ADDED:
+                    new, audit = audit_bot_file(src,dst,image_bytes,old,new,recorded)
+                    if audit:
+                        bot_audit[src] = audit
+                    if new is None:
+                        bot_unreviewed.append(src)
+                        continue
+                elif name == "davarna-bot":
+                    print("BOT_AUDIT "+src+" NEW_FILE_ABSENT_FROM_LIVE",flush=True)
                 if src.endswith(".py"):
                     compile(new,src,"exec")
                 assets[dst]=(new,owner,mode)
             plans[name]=(base_tag,tag,current["Image"],assets)
-            print("PASS: exact live and image source baseline: "+name,flush=True)
+            if name!="davarna-bot" or not bot_unreviewed:
+                print("PASS: exact live and image source baseline: "+name,flush=True)
         require(snapshot()==before,"runtime drift before build")
+        require(not bot_unreviewed,"Bot content differences need review (all audited): "+", ".join(bot_unreviewed))
         results = {}
         for name,(base_tag,tag,base_id,assets) in plans.items():
             with tempfile.TemporaryDirectory(prefix="pr85-overlay-") as directory:
@@ -203,7 +274,8 @@ def main():
         prior.served(m["asset_hashes"])
         record={"status":"NON_DEPLOYED","source_ref":SOURCE,"base_ref":BASE,"pr83_stage_sha":stage_sha,
                 "live":before,"candidates":results,"settings":settings,
-                "core_merge":{"live":CORE_LIVE_SHA,"base":CORE_BASE_SHA,"feature":CORE_FEATURE_SHA,"merged":CORE_MERGED_SHA}}
+                "core_merge":{"live":CORE_LIVE_SHA,"base":CORE_BASE_SHA,"feature":CORE_FEATURE_SHA,"merged":CORE_MERGED_SHA},
+                "bot_source_audit":bot_audit}
         with MANIFEST.open("x") as f:
             json.dump(record,f,indent=2)
             f.flush()
