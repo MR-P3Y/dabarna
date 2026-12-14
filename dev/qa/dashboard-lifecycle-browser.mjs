@@ -177,6 +177,9 @@ async function scenario(language) {
     await stale;
     await page.locator("#winnerGameBtn").click();
     await visible("#historyModal");
+    await page.waitForFunction(() => /2/.test(
+      document.querySelector("#historyModalMeta")?.textContent || ""
+    ), null, {timeout:8000});
     assert.match(await page.locator("#historyModalMeta").innerText(), /2/);
     await page.locator("#historyCloseBtn").click();
     await page.evaluate(() => { qa.exitCardFocus(false); qa.switchToView("games"); });
