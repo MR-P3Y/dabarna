@@ -1,8 +1,12 @@
 name: Telegram public rules and cancellation contracts
 on:
+  push:
+    branches:
+      - feature/forum-durable-outbox-20261215
   pull_request:
     branches:
       - release/davarna-v1-candidate-20261109
+      - feature/telegram-rules-cancel-sync-20261215
 permissions:
   contents: read
 jobs:
@@ -16,6 +20,8 @@ jobs:
           python-version: '3.12'
       - run: |
           python -m py_compile davarna-bot/bot/services/public_rules.py davarna-bot/bot/services/user_forum_navigation.py davarna-bot/bot/routers/help.py davarna-bot/bot/routers/admin_games.py davarna-bot/bot/keyboards/main_menu.py davarna-bot/bot/main.py davarna-bot/bot/workers/notifier.py
+          python -m py_compile davarna-bot/bot/services/forum_outbox.py davarna-bot/bot/services/user_topics.py davarna-bot/bot/routers/start.py backend/app/routers/mini_router.py
           python dev/qa/telegram-rules-notices-test.py
+          python dev/qa/forum-outbox-test.py
           node --check backend/app/static/mini/app.js
           node --check backend/app/static/mini/app.en.js
