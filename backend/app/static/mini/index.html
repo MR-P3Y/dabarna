@@ -7,7 +7,7 @@
     <script src="./language.js?v=20261124" defer></script>
     <title>مینی‌اپ دبرنای طوفان</title>
     <link rel="stylesheet" href="./tracking.css?v=20261125results" />
-    <link rel="stylesheet" href="./styles.css?v=unified-blue-20261123&amp;card-layout=20261211&amp;tourna=20261214" />
+    <link rel="stylesheet" href="./styles.css?v=unified-blue-20261123&amp;card-layout=20261211&amp;tourna=20261214&amp;simple-wallet=3" />
     <link rel="stylesheet" href="./ux-v2.css?v=remaining-ux-v1&amp;automation=20261113&amp;editor=20261114&amp;player=20261125results" />
     <link rel="stylesheet" href="./language.css?v=20261124" />
   </head>
@@ -123,16 +123,22 @@
               <div id="buyStatusHint" class="step-hint"></div>
             </div>
             <div id="liveActionHint" class="step-hint"></div>
-            <div id="gameTimeline" class="game-timeline"></div>
+
             <div id="liveState" class="live-state"></div>
-            <div id="liveInsights" class="live-insights"></div>
+
             <div id="liveLinkSection" class="live-link hidden">
               <a id="liveLinkAnchor" class="small-btn primary" href="#" target="_blank" rel="noopener noreferrer">مشاهده پخش زنده</a>
               <div id="liveLinkMeta" class="meta"></div>
             </div>
-            <div id="liveEvents" class="events-list"></div>
+            <details id="liveDetailPanel" class="simple-details live-detail-panel" hidden>
+              <summary>جزئیات بازی زنده</summary>
+              <div id="gameTimeline" class="game-timeline"></div>
+              <div id="liveInsights" class="live-insights"></div>
+              <div id="liveEvents" class="events-list"></div>
+            </details>
           </article>
-          <article class="glass panel">
+          <details id="pastGamesPanel" class="glass panel simple-details">
+            <summary>نتایج بازی‌های قبلی و اطلاعات اعتماد</summary>
             <div class="panel-head">
               <h2 id="recentStatsTitle">آمار و برندگان ۵ بازی اخیر</h2><button id="refreshRecentResults" class="small-btn" type="button">به‌روزرسانی</button>
             </div>
@@ -143,7 +149,7 @@
               <h2 id="trustPanelTitle">سیستم اعتماد</h2>
             </div>
             <div id="trustStrip" class="trust-strip"></div>
-          </article>
+          </details>
 
         </section>
 
@@ -221,9 +227,9 @@
               <span id="walletBalanceLabel">موجودی فعلی</span>
               <strong id="walletBalance">-</strong>
             </div>
-            <div class="wallet-quick-actions">
-              <button class="small-btn primary wallet-jump-btn" data-target="deposit" type="button">شارژ کیف پول</button>
-              <button class="small-btn wallet-jump-btn" data-target="withdraw" type="button">درخواست برداشت</button>
+            <div class="wallet-quick-actions" role="group" aria-label="کارهای کیف پول">
+              <button class="small-btn primary wallet-jump-btn" data-target="deposit" aria-controls="customerDepositFlow" aria-pressed="true" type="button">واریز پول</button>
+              <button class="small-btn wallet-jump-btn" data-target="withdraw" aria-controls="customerWithdrawFlow" aria-pressed="false" type="button">برداشت پول</button>
             </div>
 
             <details class="quick-guide quick-guide-collapse">
@@ -231,10 +237,10 @@
               <p id="walletGuideText">برای واریز یا برداشت، مراحل را به ترتیب انجام دهید و وضعیت درخواست‌ها را پیگیری کنید.</p>
             </details>
             <div class="wallet-flow-grid">
-              <div class="deposit-flow flow-card">
+              <div id="customerDepositFlow" class="deposit-flow flow-card">
                 <div class="deposit-flow-head">
                   <h3 id="depositFlowTitle">واریز به کیف پول</h3>
-                  <p id="depositFlowDesc">۱) مبلغ دلخواه ۲) انتخاب کارت مقصد ۳) آپلود رسید ۴) ثبت نهایی</p>
+                  <p id="depositFlowDesc">مبلغ را بزنید، کارت‌به‌کارت کنید، بعد رسید را بفرستید.</p>
                 </div>
 
                 <div class="deposit-mode-switch" role="tablist" aria-label="روش واریز">
@@ -245,21 +251,8 @@
                 <div id="depositUnavailableNote" class="step-hint hidden" role="status">روش واریز فعالی وجود ندارد. تاریخچه و درخواست‌های قبلی همچنان قابل پیگیری هستند.</div>
 
                 <div id="bankDepositPanel" class="deposit-mode-panel">
-                  <div class="crypto-guide-card crypto-guide-card-main bank-deposit-guide" aria-label="راهنمای واریز کارت بانکی">
-                    <div class="crypto-guide-badge">راهنما</div>
-                    <div class="crypto-guide-copy">
-                      <strong>واریز کارت‌به‌کارت چطور انجام می‌شود؟</strong>
-                      <p>مبلغ تومان را وارد کن، کارت مقصد را انتخاب و کپی کن، سپس رسید واضح را از گالری یا فایل ثبت کن.</p>
-                      <ul>
-                        <li>مبلغ رسید باید با مبلغ ثبت‌شده یکی باشد.</li>
-                        <li>شماره پیگیری یا زمان پرداخت داخل رسید دیده شود.</li>
-                        <li>درخواست بعد از بررسی ادمین به کیف پول اضافه می‌شود.</li>
-                      </ul>
-                    </div>
-                  </div>
-
-                <div class="deposit-step">
-                  <div class="deposit-step-no">1</div>
+                  <div class="deposit-step">
+                  <div class="deposit-step-no">۱</div>
                   <div class="deposit-step-body">
                     <label id="depositAmountLabel" for="depositAmountInput">مبلغ (تومان)</label>
                     <input id="depositAmountInput" type="text" inputmode="numeric" min="1" autocomplete="off" />
@@ -273,9 +266,9 @@
                 </div>
 
                 <div class="deposit-step">
-                  <div class="deposit-step-no">2</div>
+                  <div class="deposit-step-no">۲</div>
                   <div class="deposit-step-body">
-                    <label id="depositDestinationLabel" for="depositDestinationSelect">انتخاب کارت مقصد</label>
+                    <label id="depositDestinationLabel" for="depositDestinationSelect">به این کارت پول بزنید</label>
                     <div class="deposit-destination-row">
                       <select id="depositDestinationSelect"></select>
                       <button id="copyDepositCardBtn" class="small-btn" type="button">کپی شماره کارت</button>
@@ -286,28 +279,21 @@
                 </div>
 
                 <div class="deposit-step">
-                  <div class="deposit-step-no">3</div>
+                  <div class="deposit-step-no">۳</div>
                   <div class="deposit-step-body">
-                    <label id="depositReceiptLabel" for="depositReceiptFileInput">رسید پرداخت</label>
-                    <div class="deposit-receipt-help">
-                      <strong>آپلود رسید</strong>
-                      <span id="depositReceiptPickerHint">در موبایل، عکس رسید را از گالری انتخاب کن. در لپ‌تاپ، عکس یا PDF رسید را انتخاب کن.</span>
-                    </div>
-                    <input id="depositReceiptFileInput" type="file" accept="image/*,.pdf" />
-                    <label class="receipt-picker-btn" for="depositReceiptFileInput">
-                      <span>انتخاب رسید از گالری / فایل</span>
-                      <small>عکس رسید یا PDF</small>
-                    </label>
-                    <div id="receiptPreview" class="receipt-preview hidden"></div>
+                    <strong id="depositReceiptLabel">عکس رسید</strong>
+                    <p id="depositReceiptPickerHint" class="step-hint">عکس واضح رسید را انتخاب کنید.</p>
+                    <input id="depositReceiptFileInput" type="file" accept="image/*,.pdf" hidden tabindex="-1" />
+                    <button id="chooseDepositReceiptBtn" class="receipt-picker-btn small-btn" type="button" aria-describedby="depositReceiptPickerHint">انتخاب عکس رسید</button>
+                    <div id="receiptPreview" class="receipt-preview hidden" role="status"></div>
                   </div>
                 </div>
 
                 <div class="deposit-step final">
-                  <div class="deposit-step-no">4</div>
                   <div class="deposit-step-body">
-                    <label id="depositSubmitLabel">ثبت</label>
-                    <button id="submitDepositBtn" class="small-btn primary" type="button">ثبت واریزی</button>
-                    <div id="depositSubmitHint" class="step-hint"></div>
+
+                    <button id="submitDepositBtn" class="small-btn primary" type="button">ثبت واریز</button>
+                    <div id="depositSubmitHint" class="step-hint" role="status"></div>
                   </div>
                 </div>
                 </div>
@@ -322,6 +308,8 @@
                       <button id="resumeCryptoInvoiceBtn" class="small-btn" type="button">ادامه پرداخت</button>
                     </div>
 
+                    <details class="simple-details crypto-guide-details">
+                      <summary>راهنمای پرداخت با ارز دیجیتال</summary>
                     <div class="crypto-guide-card crypto-guide-card-main" aria-label="راهنمای پرداخت ارز دیجیتال">
                       <div class="crypto-guide-badge">راهنما</div>
                       <div class="crypto-guide-copy">
@@ -339,6 +327,8 @@
                       <strong>اتصال کیف پول امن است</strong>
                       <span>دبرنای طوفان به رمز، عبارت بازیابی یا کلید خصوصی تو دسترسی ندارد. پرداخت فقط بعد از تأیید نهایی داخل کیف پول انجام می‌شود.</span>
                     </div>
+
+                    </details>
 
                     <section class="crypto-create-section" aria-labelledby="cryptoNetworkTitle">
                       <div class="crypto-section-head">
@@ -406,26 +396,13 @@
                 </div>
               </div>
 
-              <div class="withdraw-flow flow-card">
+              <div id="customerWithdrawFlow" class="withdraw-flow flow-card" hidden>
                 <div class="withdraw-flow-head">
                   <h3 id="withdrawFlowTitle">برداشت از کیف پول</h3>
-                  <p id="withdrawFlowDesc">۱) مبلغ ۲) اطلاعات مقصد ۳) بازبینی ۴) ثبت نهایی</p>
-                </div>
-
-                <div class="crypto-guide-card withdraw-guide-card" aria-label="راهنمای برداشت از کیف پول">
-                  <div class="crypto-guide-badge">راهنما</div>
-                  <div class="crypto-guide-copy">
-                    <strong>برداشت به کارت بانکی چطور انجام می‌شود؟</strong>
-                    <p>مبلغ برداشت را وارد کن، اطلاعات کارت خودت را بنویس و قبل از ثبت نهایی بازبینی کن.</p>
-                    <ul>
-                      <li>نام صاحب کارت با اطلاعات برداشت یکی باشد.</li>
-                      <li>برداشت بعد از بررسی ادمین پرداخت و وضعیت آن همین‌جا نمایش داده می‌شود.</li>
-                    </ul>
-                  </div>
+                  <p id="withdrawFlowDesc">مبلغ و شماره کارت خودتان را بنویسید.</p>
                 </div>
 
                 <div class="deposit-step">
-                  <div class="deposit-step-no">1</div>
                   <div class="deposit-step-body">
                     <label id="withdrawLabel" for="withdrawAmountInput">مبلغ (تومان)</label>
                     <input id="withdrawAmountInput" type="text" inputmode="numeric" min="1" autocomplete="off" />
@@ -433,40 +410,42 @@
                 </div>
 
                 <div class="deposit-step">
-                  <div class="deposit-step-no">2</div>
                   <div class="deposit-step-body">
-                    <label id="withdrawTargetLabel">اطلاعات مقصد برداشت</label>
+
                     <label id="withdrawFullNameLabel" for="withdrawFullNameInput">نام و نام خانوادگی</label>
-                    <input id="withdrawFullNameInput" type="text" />
+                    <input id="withdrawFullNameInput" type="text" autocomplete="name" />
                     <label id="withdrawCardLabel" for="withdrawCardInput">شماره کارت</label>
-                    <input id="withdrawCardInput" type="text" />
+                    <input id="withdrawCardInput" type="text" inputmode="numeric" dir="ltr" />
+                    <details class="simple-details withdraw-optional">
+                      <summary>شبا و شماره حساب (اختیاری)</summary>
                     <label id="withdrawIbanLabel" for="withdrawIbanInput">شبا (اختیاری)</label>
                     <input id="withdrawIbanInput" type="text" />
                     <label id="withdrawAccountLabel" for="withdrawAccountInput">شماره حساب (اختیاری)</label>
                     <input id="withdrawAccountInput" type="text" />
+                    </details>
                   </div>
                 </div>
 
-                <div class="deposit-step">
-                  <div class="deposit-step-no">3</div>
+                <div id="withdrawReviewStep" class="deposit-step" hidden>
                   <div class="deposit-step-body">
-                    <label id="withdrawReviewLabel">بازبینی اطلاعات</label>
+                    <p id="withdrawReviewLabel">قبل از ثبت، نگاه کنید</p>
                     <div id="withdrawReviewCard" class="withdraw-review-card"></div>
                     <div id="withdrawPreviewHint" class="step-hint"></div>
                   </div>
                 </div>
 
                 <div class="deposit-step final">
-                  <div class="deposit-step-no">4</div>
                   <div class="deposit-step-body">
-                    <label id="withdrawSubmitLabel">ثبت</label>
+
                     <button id="submitWithdrawBtn" class="small-btn primary" type="button">ثبت برداشت</button>
-                    <div id="withdrawSubmitHint" class="step-hint"></div>
+                    <div id="withdrawSubmitHint" class="step-hint" role="status"></div>
                   </div>
                 </div>
               </div>
             </div>
 
+            <details class="simple-details wallet-history">
+              <summary>پیگیری و تاریخچه پول</summary>
             <div id="walletTxs" class="stack-list"></div>
 
             <div class="panel-head mt-12">
@@ -483,6 +462,7 @@
               <h2 id="withdrawRequestsTitle">درخواست‌های برداشت</h2>
             </div>
             <div id="withdrawRequestsList" class="stack-list"></div>
+            </details>
           </article>
         </section>
 
@@ -1273,6 +1253,6 @@
     <div id="miniToast" class="mini-toast hidden" role="status" aria-live="polite"></div>
 
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <script src="./app.js?v=remaining-ux-v1&amp;automation=20261113&amp;crypto-history=20261113&amp;editor=20261114&amp;players=1&amp;numbering=1&amp;player=20261125results&amp;autopilot-control=20261209-maintenance&amp;lifecycle=20261211&amp;card-intervals=20261211&amp;tourna=20261214" type="module"></script>
+    <script src="./app.js?v=remaining-ux-v1&amp;automation=20261113&amp;crypto-history=20261113&amp;editor=20261114&amp;players=1&amp;numbering=1&amp;player=20261125results&amp;autopilot-control=20261209-maintenance&amp;lifecycle=20261211&amp;card-intervals=20261211&amp;tourna=20261214&amp;simple-wallet=3" type="module"></script>
   </body>
 </html>

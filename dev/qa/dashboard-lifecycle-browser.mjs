@@ -177,6 +177,9 @@ async function scenario(language) {
     await stale;
     await page.locator("#winnerGameBtn").click();
     await visible("#historyModal");
+    await page.waitForFunction(() => /2/.test(
+      document.querySelector("#historyModalMeta")?.textContent || ""
+    ), null, {timeout:8000});
     assert.match(await page.locator("#historyModalMeta").innerText(), /2/);
     await page.locator("#historyCloseBtn").click();
     await page.evaluate(() => { qa.exitCardFocus(false); qa.switchToView("games"); });
@@ -201,6 +204,7 @@ async function scenario(language) {
     assert.equal(await page.locator("#liveState .last-number-pop").count(), 0);
     assert.equal(await page.locator("#liveLinkAnchor").getAttribute("href"), null);
     assert.match(await page.locator("#liveState").innerText(), language === "fa" ? /در انتظار بازی فعال/ : /Waiting for an active game/);
+    await page.locator("#pastGamesPanel > summary").click();
     await page.locator('[data-result-game="101"]').waitFor({state:"visible"});
 
     games = [game(103,"LOBBY")];

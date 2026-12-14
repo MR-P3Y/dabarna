@@ -1,0 +1,55 @@
+name: PR79 mini-app regression gates
+
+on:
+  push:
+    branches:
+      - fix/simple-wallet-dashboard
+  pull_request:
+    branches:
+      - fix/live-tourna-result
+      - release/davarna-v1-candidate-20261109
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr79-mini-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bilingual-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: JavaScript syntax and HTML scope
+        run: |
+          set -Eeuo pipefail
+          node --check backend/app/static/mini/app.js
+          node --check backend/app/static/mini/app.en.js
+          node --check dev/qa/simple-wallet-browser.mjs
+          node --check dev/qa/dashboard-lifecycle-browser.mjs
+          node --check dev/qa/card-stability-browser.mjs
+          python3 -m py_compile dev/release/prepare-pr79-player-overlay.py
+          test "$(grep -c 'simple-wallet=3' backend/app/static/mini/index.html)" -eq 2
+          test "$(grep -c 'simple-wallet=3' backend/app/static/mini/en.html)" -eq 2
+          grep -Fq 'game-rule-brief' backend/app/static/mini/app.js
+          grep -Fq 'game-rule-brief' backend/app/static/mini/app.en.js
+          git diff --quiet HEAD -- backend/app/routers backend/app/models backend/alembic
+      - name: Install isolated Playwright Chromium
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$RUNNER_TEMP/pr79qa"
+          npm install --prefix "$RUNNER_TEMP/pr79qa" --no-audit --no-fund playwright@1.56.1
+          "$RUNNER_TEMP/pr79qa/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Bilingual wallet and negative-path browser tests
+        env:
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/pr79qa/node_modules/playwright/index.mjs
+        run: |
+          set -Eeuo pipefail
+          node dev/qa/simple-wallet-browser.mjs
+          node dev/qa/dashboard-lifecycle-browser.mjs
+          node dev/qa/card-stability-browser.mjs

@@ -329,24 +329,21 @@ const UI_TEXT = {
   walletBalanceLabel: "Current balance",
   depositFlowTitle: "Deposit to wallet",
   depositFlowDesc:
-    "1) Enter an amount in toman. 2) Choose a destination card. 3) Upload receipt. 4) Submit.",
+    "Enter the amount, transfer the money, then attach the receipt.",
   depositAmountLabel: "Deposit amount (toman)",
-  depositDestinationLabel: "Select the listed card",
+  depositDestinationLabel: "Transfer to this card",
   copyDepositCardBtn: "Copy card number",
-  depositReceiptLabel: "Upload receipt",
-  depositSubmitLabel: "Submit deposit",
+  depositReceiptLabel: "Receipt photo",
   submitDepositBtn: "Submit deposit",
   withdrawFlowTitle: "Withdraw from wallet",
   withdrawFlowDesc:
-    "1) Amount 2) Destination 3) Review 4) Submit",
+    "Enter the amount and your own card details.",
   withdrawLabel: "Withdrawal amount (toman)",
-  withdrawTargetLabel: "Withdrawal destination details",
   withdrawFullNameLabel: "Full name",
   withdrawCardLabel: "Card number",
   withdrawIbanLabel: "IBAN (optional)",
   withdrawAccountLabel: "Account number (optional)",
   withdrawReviewLabel: "Review information",
-  withdrawSubmitLabel: "Submit final withdrawal",
   submitWithdrawBtn: "Submit withdrawal",
   depositRequestsTitle: "Deposit requests",
   withdrawRequestsTitle: "Withdrawal requests",
@@ -1612,13 +1609,12 @@ function renderDepositDestinationHint() {
   const owner = String(selected.account_name || "-");
   const card = prettyCardNumber(selected.card_number);
   const title = String(selected.title || selected.id || "Destination");
-  setHint("depositDestinationHint", "Copy the destination card number, make the transfer, then upload your receipt.");
+  setHint("depositDestinationHint", "");
   if (selectEl) selectEl.classList.add("has-selection");
   if (copyBtn) copyBtn.disabled = false;
   if (cardBox) {
     cardBox.classList.remove("hidden");
     cardBox.innerHTML = `
-      <div class="destination-selected-head">Selected card</div>
       <div class="destination-selected-title">${safeText(title)}</div>
       <div class="destination-selected-meta">${safeText(bank)} | ${safeText(owner)}</div>
       <div class="destination-selected-number">${ltrNumberHtml(card)}</div>
@@ -1674,40 +1670,20 @@ function renderWithdrawPreview() {
   const ibanRaw = toEnglishDigits(getVal("withdrawIbanInput")).replace(/\s+/g, "").toUpperCase();
   const accountRaw = toEnglishDigits(getVal("withdrawAccountInput")).replace(/[^\d]/g, "").slice(0, 20);
   const review = getEl("withdrawReviewCard");
+  const complete = Boolean(amount > 0 && fullName && cardRaw.length === 16);
+  const step = getEl("withdrawReviewStep");
+  if (step) step.hidden = !complete;
   if (review) {
-    review.innerHTML = `
-      <div class="withdraw-review-row">
-        <span>Amount</span>
-        <strong>${safeText(amount > 0 ? toman(amount) : "-")}</strong>
-      </div>
-      <div class="withdraw-review-row">
-        <span>Full name</span>
-        <strong>${safeText(fullName || "-")}</strong>
-      </div>
-      <div class="withdraw-review-row">
-        <span>Card number</span>
-        <strong dir="ltr">${safeText(cardRaw ? prettyCardNumber(cardRaw) : "-")}</strong>
-      </div>
-      <div class="withdraw-review-row">
-        <span>IBAN</span>
-        <strong dir="ltr">${safeText(ibanRaw || "-")}</strong>
-      </div>
-      <div class="withdraw-review-row">
-        <span>Account number</span>
-        <strong>${safeText(accountRaw || "-")}</strong>
-      </div>
-    `;
+    review.hidden = !complete;
+    review.innerHTML = complete ? `
+      <div class="withdraw-review-row"><span>Amount</span><strong>${safeText(toman(amount))}</strong></div>
+      <div class="withdraw-review-row"><span>Cardholder</span><strong>${safeText(fullName)}</strong></div>
+      <div class="withdraw-review-row"><span>Card</span><strong dir="ltr">${safeText(prettyCardNumber(cardRaw))}</strong></div>
+      ${ibanRaw ? `<div class="withdraw-review-row"><span>IBAN</span><strong dir="ltr">${safeText(ibanRaw)}</strong></div>` : ""}
+      ${accountRaw ? `<div class="withdraw-review-row"><span>Account number</span><strong>${safeText(accountRaw)}</strong></div>` : ""}
+    ` : "";
   }
-
-  const missing = [];
-  if (!amount || amount <= 0) missing.push("Amount");
-  if (!fullName) missing.push("Name");
-  if (!cardRaw || cardRaw.length !== 16) missing.push("16-digit card number");
-  if (missing.length) {
-    setHint("withdrawPreviewHint", `Required fields: ${missing.join("، ")}`);
-    return;
-  }
-  setHint("withdrawPreviewHint", "All required information is complete. Submit to continue.", "success");
+  setHint("withdrawPreviewHint", complete ? "Check the details, then tap Submit withdrawal." : "");
 }
 
 async function readFileAsDataUrl(file) {
@@ -2022,6 +1998,9 @@ function drawGamesOverview(items) {
     const status = String(game.status || "").toUpperCase();
     if (status === "LOBBY" || status === "RUNNING") counts[status]++;
   }
+  const filters = getEl("gamesOverview");
+  if (filters) filters.hidden = !counts.LOBBY || !counts.RUNNING;
+  if (!counts[selectedGameFilter] || filters?.hidden) selectedGameFilter = "ALL";
   const owned = Array.from(state.myCardsByGame.values()).reduce((sum, count) => sum + count, 0);
   const badge = getEl("navCardsCount");
   if (badge) {
@@ -2057,14 +2036,14 @@ function renderAutomationTimeline() {
       .map(([label, value, target]) => `<div class="readiness-line"><span>${label}</span><b>${toFaDigits(value)} / ${toFaDigits(target)}</b><progress aria-label="${label}" value="${Number(value)}" max="${Number(target)}"></progress></div>`).join("");
     if (box.innerHTML !== html) box.innerHTML = html;
   }
-  const games = getEl("gamesList");
-  if (!games) return;
+  const guide = getEl("gamesGuideText")?.closest("details");
+  if (!guide) return;
   let root = getEl("automationTimeline");
   if (!root) {
     root = document.createElement("div");
     root.id = "automationTimeline";
     root.className = "automation-timeline";
-    games.before(root);
+    guide.append(root);
   }
   root.innerHTML = automationItems.map((item, index) => {
     const view = automationClock(item, Date.now() + gameStartCountdownServerOffsetMs, automationReceivedAt);
@@ -2223,6 +2202,7 @@ function drawGames(items) {
       ({ LOBBY: 1, RUNNING: 2, ENDED: 3 }[String(g?.status || "").toUpperCase()] ?? 4);
     return rank(a) - rank(b) || Number(b?.id || 0) - Number(a?.id || 0);
   });
+  const openDetails = new Set([...root.querySelectorAll(".game-info-details[open]")].map(el => el.dataset.gameId));
   root.innerHTML = sorted.map((g) => {
     const gid = Number(g.id);
     const snap = state.gameSnapshots.get(gid);
@@ -2254,26 +2234,30 @@ function drawGames(items) {
           <span class="game-state ${statusClass}">${safeText(statusLabel(statusKey))}</span>
         </div>
         ${autopilotGameStartClockHtml(g, startClock)}
-        <div class="rule-chip-v2 rule-chip-${safeText(ruleMeta.rule.toLowerCase())}">
-          <strong>${safeText(ruleMeta.label)}</strong>
-          <span>${safeText(ruleMeta.description)}</span>
-        </div>
         <div class="game-kpis">
           <div class="kpi"><div class="label">Price per card</div><div class="value">${safeText(toman(price))}</div></div>
           <div class="kpi"><div class="label">Current prize</div><div class="value">${safeText(toman(g.prize_pool || 0))}</div></div>
-          <div class="kpi"><div class="label">Cards sold</div><div class="value">${safeText(toFaDigits(soldCards))}</div></div>
+        </div>
+        <div class="game-rule-brief"><strong>Win rule: </strong>${safeText(ruleMeta.label)}</div>
+        <div class="game-hero-actions">
+          <button type="button" class="small-btn primary open-btn" data-game-id="${gid}" data-action="${isLobby ? "buy" : "live"}">
+            ${safeText(primaryLabel)}
+          </button>
+          ${myCards > 0 ? `<button type="button" class="small-btn game-open-my-cards" data-game-id="${gid}">My cards</button>` : ""}
+        </div>
+        <details class="game-info-details simple-details" data-game-id="${gid}" ${openDetails.has(String(gid)) ? "open" : ""}>
+          <summary>Rules and details</summary>
+        <div class="rule-chip-v2 rule-chip-${safeText(ruleMeta.rule.toLowerCase())}">
+          <strong>${safeText(ruleMeta.label)}</strong>
+          <span>${safeText(ruleMeta.description)}</span>
         </div>
         <div class="game-hero-details">
           <span>Players: <strong>${players > 0 ? safeText(toFaDigits(players)) : "—"}</strong></span>
           <span>Commission: <strong>${safeText(commission)}</strong></span>
           ${myCards > 0 ? `<span>Your cards: <strong>${safeText(toFaDigits(myCards))}</strong></span>` : ""}
         </div>
-        <div class="game-hero-actions">
-          <button type="button" class="small-btn ${isLobby ? "primary cta-big" : ""} open-btn" data-game-id="${gid}" data-action="${isLobby ? "buy" : "live"}">
-            ${safeText(primaryLabel)}
-          </button>
-          ${myCards > 0 ? `<button type="button" class="small-btn game-open-my-cards" data-game-id="${gid}">My cards</button>` : ""}
-        </div>
+          <div class="game-hero-details"><span>Cards sold: <strong>${safeText(toFaDigits(soldCards))}</strong></span></div>
+        </details>
       </article>
     `;
   }).join("");
@@ -3031,6 +3015,7 @@ function renderTournaResult(rows, fresh = false) {
 function renderLive(snapshot, options = {}) {
   const stateBox = getEl("liveState");
   if (!stateBox) return;
+  getEl("liveDetailPanel").hidden = false;
 
   const game = snapshot.game;
   const st = snapshot.state || {};
@@ -3135,6 +3120,11 @@ function selectLiveGame(gid) {
 }
 
 function clearLiveDashboard() {
+  const details = getEl("liveDetailPanel");
+  if (details) {
+    details.hidden = true;
+    details.open = false;
+  }
   if (liveGameMeta) liveGameMeta.textContent = "-";
   for (const id of ["gameTimeline", "liveInsights", "liveEvents"]) getEl(id)?.replaceChildren();
   const box = getEl("liveState");
@@ -4518,13 +4508,15 @@ function setDepositMode(mode) {
     description.textContent = normalized === "crypto"
       ? "1) Top-up amount 2) Choose network 3) Get exact amount and payment address"
       : normalized === "bank"
-        ? "1) Amount 2) Destination card 3) Upload receipt 4) Submit"
+        ? "Enter the amount, transfer the money, then attach the receipt."
         : "No deposit methods are currently active.";
   }
 }
 
 function syncDepositMethodAvailability() {
   const available = depositMethodAvailability();
+  const methodSwitch = document.querySelector(".deposit-mode-switch");
+  if (methodSwitch) methodSwitch.hidden = !(available.bank && available.crypto);
   const bankBtn = getEl("bankDepositModeBtn");
   const cryptoBtn = getEl("cryptoDepositModeBtn");
   if (bankBtn) {
@@ -5659,6 +5651,7 @@ function drawDepositDestinations(payload) {
 
   const items = Array.isArray(payload?.items) ? payload.items : [];
   state.depositDestinations = items;
+  el.hidden = items.length <= 1;
   const prev = getVal("depositDestinationSelect");
 
   if (!items.length) {
@@ -5712,6 +5705,7 @@ function bindGameJourney() {
   getEl("purchaseLive")?.addEventListener("click", () => openLiveBarGame(purchasedGameId).catch(err => showToast(localizeApiError(err.message), "error")));
   getEl("journeyWallet")?.addEventListener("click", () => {
     walletReturnGameId = Number(state.selectedGameId || 0);
+    selectWalletFlow("deposit");
     getEl("walletGameReturn").hidden = !walletReturnGameId;
     getEl("walletGameReturnLabel").textContent = `After topping up, return to game ${gameDisplayRef(walletReturnGameId)} ; cards will not be purchased automatically.`;
     switchToView("wallet");
@@ -5869,6 +5863,23 @@ async function prepareReceiptFileForUpload(file) {
 }
 
 
+// Keep the deposit ID across receipt-upload retries: never create a second
+// payment request merely because uploading its supporting receipt failed.
+// Unknown create responses intentionally fail closed until history is checked.
+let pendingBankDeposit = null;
+let pendingWithdrawRequest = null;
+
+async function existingDepositHasReceipt(depositId) {
+  try {
+    const history = await apiFetch("/mini-api/me/deposits?limit=100");
+    return (history?.items || []).some(row =>
+      Number(row?.id) === Number(depositId) && row?.receipt_uploaded === true
+    );
+  } catch (_) {
+    return false;
+  }
+}
+
 async function submitDepositWithReceipt() {
   const amount = parsePositiveInt(getVal("depositAmountInput"));
   const destination_id = getVal("depositDestinationSelect") || null;
@@ -5877,60 +5888,65 @@ async function submitDepositWithReceipt() {
 
   if (!amount || amount <= 0) throw new Error("Invalid deposit amount.");
   if (!destination_id) throw new Error("Select a destination card.");
+  if (!file) throw new Error("Choose a receipt photo before submitting this deposit.");
+  // This two-request API rejects files over 10 MiB even though its legacy
+  // error text says 50 MiB. Enforce the real per-route limit here.
+  if (Number(file.size || 0) > 10 * 1024 * 1024)
+    throw new Error("Receipt exceeds 10 MB. Choose a smaller file.");
 
-  if (file && Number(file.size || 0) > 50 * 1024 * 1024) {
-    throw new Error("The receipt file is too large. Maximum size is 50 MB.");
+  if (pendingBankDeposit &&
+      (pendingBankDeposit.amount !== amount ||
+       pendingBankDeposit.destination_id !== destination_id)) {
+    throw new Error("A previous deposit still needs attention. Keep the same amount and destination, and finish uploading the receipt for that request.");
   }
-
-  setHint("depositSubmitHint", "Submitting deposit...");
-
-  // اصل کار: ثبت واریزی. رسید فقط پیوست کمکی است.
-  const created = await apiFetch("/mini-api/deposits", {
-    method: "POST",
-    body: { amount, destination_id },
-  });
-
-  const depositId = Number(created?.id || 0);
-  if (!depositId || depositId <= 0) {
-    throw new Error("The deposit request was not created correctly.");
+  if (!pendingBankDeposit) {
+    pendingBankDeposit = { amount, destination_id, depositId: 0,
+                           creationStarted: false, uploadAttempted: false };
   }
-
-  let receiptUploaded = false;
-
-  if (file) {
+  if (!pendingBankDeposit.creationStarted) {
+    pendingBankDeposit.creationStarted = true;
+    setHint("depositSubmitHint", "Submitting deposit...");
+    let created;
     try {
-      setHint("depositSubmitHint", `Deposit #${depositId} Recorded. Attaching receipt...`);
-
-      const formData = new FormData();
-      formData.append("receipt", file, file.name || "receipt.jpg");
-
-      await apiFetch(`/mini-api/deposits/${depositId}/receipt`, {
-        method: "POST",
-        body: formData,
+      created = await apiFetch("/mini-api/deposits", {
+        method: "POST", body: { amount, destination_id },
       });
+    } catch (error) {
+      // The server might have committed before the response was lost.
+      throw new Error("Deposit creation status is unknown. Check deposit history before retrying to avoid duplicate requests.");
+    }
+    pendingBankDeposit.depositId = Number(created?.id || 0);
+  }
+  const depositId = pendingBankDeposit.depositId;
+  if (!depositId) throw new Error("Deposit reference is unknown. Check history; do not create another request.");
 
+  let receiptUploaded = pendingBankDeposit.uploadAttempted &&
+    await existingDepositHasReceipt(depositId);
+  if (!receiptUploaded) {
+    setHint("depositSubmitHint", "Uploading receipt for deposit #{id}...".replace("{id}", String(depositId)));
+    const formData = new FormData();
+    formData.append("receipt", file, file.name || "receipt.jpg");
+    pendingBankDeposit.uploadAttempted = true;
+    try {
+      await apiFetch(`/mini-api/deposits/${depositId}/receipt`, {
+        method: "POST", body: formData,
+      });
       receiptUploaded = true;
-    } catch (receiptErr) {
-      console.warn("Receipt upload failed but deposit was created:", receiptErr);
-      receiptUploaded = false;
+    } catch (error) {
+      receiptUploaded = await existingDepositHasReceipt(depositId);
+      if (!receiptUploaded) {
+        throw new Error("Deposit #{id} was created, but the receipt was not uploaded. Tap Submit again to retry ONLY this receipt.".replace("{id}", String(depositId)));
+      }
     }
   }
 
+  pendingBankDeposit = null;
   if (fileInput) fileInput.value = "";
   setVal("depositAmountInput", "");
-
-  if (typeof clearReceiptPreview === "function") {
-    clearReceiptPreview();
-  } else if (typeof safeClearReceiptPreview === "function") {
-    safeClearReceiptPreview();
-  }
-
-  if (receiptUploaded) {
-    setHint("depositSubmitHint", `Deposit #${depositId} Recorded successfully with the receipt attached. Awaiting admin review.`, "success");
-  } else {
-    setHint("depositSubmitHint", `Deposit #${depositId} Recorded and awaiting admin review. If no receipt is attached, the admin will check the bank balance.`, "success");
-  }
-
+  if (typeof clearReceiptPreview === "function") clearReceiptPreview();
+  else if (typeof safeClearReceiptPreview === "function") safeClearReceiptPreview();
+  setHint("depositSubmitHint",
+    "Deposit {id} and receipt submitted for review.".replace("{id}", String(toFaDigits(depositId))), "success");
   await Promise.allSettled([
     refreshWallet(),
     typeof refreshDepositHistory === "function" ? refreshDepositHistory() : Promise.resolve(),
@@ -5949,30 +5965,36 @@ async function createWithdraw() {
 
   if (!amount || amount <= 0) throw new Error("Invalid withdrawal amount.");
   if (!full_name) throw new Error("Full name is required.");
-  if (!card_number) throw new Error("Card number is required.");
+  if (card_number.length !== 16) throw new Error("Enter all 16 digits of your card number.");
 
-  setHint("withdrawSubmitHint", "Submitting...");
-
-  const res = await apiFetch("/mini-api/withdraws", {
-    method: "POST",
-    body: {
-      amount,
-      full_name,
-      iban,
-      card_number,
-      account_number,
-      idempotency_key: idem("withdraw"),
-    },
-  });
-
+  const signature = JSON.stringify({amount, full_name, iban, card_number, account_number});
+  if (pendingWithdrawRequest) {
+    throw new Error(pendingWithdrawRequest.signature === signature
+      ? "A previous withdrawal has an unknown outcome. Check history before making another request; this form will not resend automatically." : "Do not change withdrawal details while an earlier attempt is unresolved. Check your request history first.");
+  }
+  // The backend's idempotency mechanism is a recent-PENDING match, not a
+  // durable unique-key guarantee. A lost response must NEVER auto-retry.
+  pendingWithdrawRequest = {signature, key: idem("withdraw")};
+  setHint("withdrawSubmitHint", "Submitting withdrawal...");
+  let res;
+  try {
+    res = await apiFetch("/mini-api/withdraws", {
+      method: "POST",
+      body: {amount, full_name, iban, card_number, account_number,
+             idempotency_key: pendingWithdrawRequest.key},
+    });
+  } catch (error) {
+    throw new Error("Withdrawal status is unknown. Check withdrawal history before retrying; do not make a new request.");
+  }
+  pendingWithdrawRequest = null;
   setVal("withdrawAmountInput", "");
   setVal("withdrawFullNameInput", "");
   setVal("withdrawIbanInput", "");
   setVal("withdrawCardInput", "");
   setVal("withdrawAccountInput", "");
   renderWithdrawPreview();
-
-  setHint("withdrawSubmitHint", `Withdrawal request #${res.id} recorded.`, "success");
+  setHint("withdrawSubmitHint",
+    "Withdrawal request {id} recorded for review.".replace("{id}", String(toFaDigits(res.id))), "success");
   await refreshWallet();
 }
 
@@ -10721,22 +10743,37 @@ function wireWalletDynamic() {
 
 function configureDepositReceiptPicker() {
   const input = getEl("depositReceiptFileInput");
+  const button = getEl("chooseDepositReceiptBtn");
   const hint = getEl("depositReceiptPickerHint");
-  const pickerLabel = document.querySelector(".receipt-picker-btn span");
-  if (!input) return;
+  if (!input || !button) return;
+  const mobile = /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
+  input.accept = mobile ? "image/*" : "image/*,.pdf";
+  button.textContent = mobile ? "Choose receipt photo" : "Choose a receipt photo or file";
+  if (hint) hint.textContent = "Choose a clear receipt showing the amount paid.";
+  button.addEventListener("click", () => input.click());
+}
 
-  const ua = String(navigator.userAgent || "").toLowerCase();
-  const isMobileLike = /android|iphone|ipad|ipod|mobile/.test(ua) || Boolean(tg?.platform && String(tg.platform).toLowerCase() !== "tdesktop");
+function selectWalletFlow(target) {
+  const isWithdraw = target === "withdraw";
+  getEl("customerDepositFlow").hidden = isWithdraw;
+  getEl("customerWithdrawFlow").hidden = !isWithdraw;
+  document.querySelectorAll(".wallet-jump-btn").forEach(button => {
+    const current = (button.dataset.target === "withdraw") === isWithdraw;
+    button.classList.toggle("primary", current);
+    button.setAttribute("aria-pressed", String(current));
+  });
+}
 
-  if (isMobileLike) {
-    input.setAttribute("accept", "image/*");
-    // Do not set "capture": capture usually opens the camera. For receipt screenshots we want the gallery/file picker.
-    if (hint) hint.textContent = "Choose a receipt screenshot from your gallery. Make sure it is clear and readable.";
-    if (pickerLabel) pickerLabel.textContent = "Choose receipt photo from gallery";
-  } else {
-    input.setAttribute("accept", "image/*,.pdf");
-    if (hint) hint.textContent = "On a computer, select the receipt image or payment PDF.";
-    if (pickerLabel) pickerLabel.textContent = "Choose receipt file";
+async function submitWalletRequest(buttonId, hintId, action) {
+  const button = getEl(buttonId);
+  if (!button || button.disabled) return;
+  button.disabled = true;
+  try {
+    await action();
+  } catch (error) {
+    setLocalError(hintId, error);
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -10752,9 +10789,8 @@ function wireWalletUxHelpers() {
 
   document.querySelectorAll(".wallet-jump-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const target = btn.getAttribute("data-target") === "withdraw" ? ".withdraw-flow" : ".deposit-flow";
-      const el = document.querySelector(target);
-      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      selectWalletFlow(btn.dataset.target);
+      getEl(btn.getAttribute("aria-controls"))?.scrollIntoView({ block: "nearest" });
       triggerLightHaptic("success");
     });
   });
@@ -10821,15 +10857,14 @@ function wireWalletUxHelpers() {
         box.innerHTML = "";
         return;
       }
-      const name = safeText(file.name || "Selected receipt");
-      const sizeKb = Math.max(1, Math.round(Number(file.size || 0) / 1024));
+      const name = safeText(file.name || "Receipt");
       if (String(file.type || "").startsWith("image/")) {
         state.receiptPreviewUrl = URL.createObjectURL(file);
-        box.innerHTML = `<strong>Receipt selected</strong><div>${name} — ${safeText(sizeKb)} KB</div><img src="${state.receiptPreviewUrl}" alt="Receipt preview" /><small>If the amount, date or tracking number is unreadable, choose a clearer image.</small>`;
+        box.innerHTML = `<strong>Photo is ready to send</strong><img src="${state.receiptPreviewUrl}" alt="Receipt photo preview" />`;
       } else {
-        box.innerHTML = `<strong>Receipt file selected</strong><div>${name} — ${safeText(sizeKb)} KB</div><small>For PDFs, make sure the amount and tracking number are visible.</small>`;
+        box.innerHTML = `<strong>File is ready to send</strong><bdi>${name}</bdi>`;
       }
-      setHint("depositSubmitHint", "Receipt selected. Submit the deposit. If attachment fails, the admin will check the bank balance.", "success");
+      setHint("depositSubmitHint", "Tap Submit deposit to send your receipt.", "success");
       box.classList.remove("hidden");
       triggerLightHaptic("success");
     });
@@ -10927,11 +10962,11 @@ async function boot() {
   bind("refreshRecentResults", "click", () => refreshRecentResults());
   bindGameJourney();
   bind("buyCardsBtn", "click", () => buySelectedGame().catch((e) => setLocalError("buyStatusHint", e)));
-  bind("submitDepositBtn", "click", () => submitDepositWithReceipt().catch((e) => setLocalError("depositSubmitHint", e)));
+  bind("submitDepositBtn", "click", () => submitWalletRequest("submitDepositBtn", "depositSubmitHint", submitDepositWithReceipt));
   bind("createCryptoInvoiceBtn", "click", () => createCryptoInvoice().catch((e) => setLocalError("cryptoSubmitHint", e)));
   bind("depositDestinationSelect", "change", renderDepositDestinationHint);
   bind("copyDepositCardBtn", "click", () => copySelectedDepositCard().catch((e) => setLocalError("depositDestinationHint", e)));
-  bind("submitWithdrawBtn", "click", () => createWithdraw().catch((e) => setLocalError("withdrawSubmitHint", e)));
+  bind("submitWithdrawBtn", "click", () => submitWalletRequest("submitWithdrawBtn", "withdrawSubmitHint", createWithdraw));
   bind("refreshAdminBtn", "click", () => runManualRefresh("refreshAdminBtn", () => refreshAdminPanel()).catch(() => {}));
   bind("adminOpsRefreshBtn", "click", () => runManualRefresh("adminOpsRefreshBtn", () => refreshAdminOpsDashboard()).catch(() => {}));
   bind("adminGameModeManualBtn", "click", () => setAdminGameMode("MANUAL"));
