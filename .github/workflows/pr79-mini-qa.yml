@@ -33,6 +33,7 @@ jobs:
           node --check dev/qa/simple-wallet-browser.mjs
           node --check dev/qa/dashboard-lifecycle-browser.mjs
           node --check dev/qa/card-stability-browser.mjs
+          python3 -m py_compile dev/release/prepare-pr79-player-overlay.py
           test "$(grep -c 'simple-wallet=3' backend/app/static/mini/index.html)" -eq 2
           test "$(grep -c 'simple-wallet=3' backend/app/static/mini/en.html)" -eq 2
           grep -Fq 'game-rule-brief' backend/app/static/mini/app.js
