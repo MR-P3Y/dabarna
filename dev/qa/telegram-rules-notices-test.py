@@ -50,12 +50,16 @@ class TelegramContract(unittest.IsolatedAsyncioTestCase):
             user_game_topic_title=lambda t:"خطی ۱",
             user_topic_id=lambda name:self.results if name=="results" else None,
             navigation_keyboard=lambda **kwargs:None,
+            game_start_announcement_topic=lambda:"announce",
+            _is_configured_game_lane=lambda game: game.get("tg_topic_id")==6,
+            _game_start_draw_line=lambda event:"شماره‌خوان دستی",
+            _game_rule_notice_line=lambda game:"قانون بازی\n",
             send_to_game_topic=send_lane, send_to_user_topic=send_results,
             cancellation_notice_text=rules.cancellation_notice_text,
             FIRST_SEEN_RECOVERY_SECONDS=3600,
         )
         load_functions(BOT/"services/lifecycle_delivery.py", {"_event_timestamp","deliver_lifecycle_event"}, self.ns)
-        load_functions(BOT/"workers/notifier.py", {"_to_int","_event_payload","_event_created_ts","_latest_event","_process_public_cancellation","_process_game_lifecycle_reports"}, self.ns)
+        load_functions(BOT/"workers/notifier.py", {"_to_int","_event_payload","_event_created_ts","_latest_event","_process_public_cancellation","_process_game_lifecycle_reports","_send_game_started_to_lane"}, self.ns)
         self.now=time.time()
         self.report={"game":{"status":"ENDED","tg_group_id":-100123,"tg_topic_id":6,"display_code":"A1"},
                      "events":[{"id":42,"kind":"GAME_LOBBY_CLOSED","created_at":datetime.fromtimestamp(self.now,timezone.utc).isoformat(),
@@ -98,6 +102,16 @@ class TelegramContract(unittest.IsolatedAsyncioTestCase):
         self.report["events"][0]["payload_json"]["status_before"]="RUNNING"
         await self.run_notice()
         self.assertFalse(self.sent)
+    async def test_manual_and_system_start_in_lane(self):
+        for source in ("ADMIN","SYSTEM"):
+            self.report["game"]["execution_source"]=source
+            sent=await self.ns["_send_game_started_to_lane"](None,game_id=115,report=self.report)
+            self.assertTrue(sent)
+        self.assertEqual([x[0] for x in self.sent],["lane","lane"])
+        self.assertIn("قانون بازی",self.sent[0][1]["text"])
+        self.report["game"]["tg_topic_id"]=987
+        self.assertFalse(await self.ns["_send_game_started_to_lane"](None,game_id=115,report=self.report))
+        self.assertEqual(len(self.sent),2)
     def test_public_text_and_rules(self):
         for reason in ["شماره 09123456789","شماره ۰۹۱۲۳۴۵۶۷۸۹","@private_user","https://example.com/x","IR123456789012345678901234"]:
             message=rules.cancellation_notice_text("A1","خطی",{"cancel_reason":reason})
