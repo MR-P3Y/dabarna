@@ -155,7 +155,7 @@ try {
         await page.locator("#focusReadout").waitFor({state:"visible"});
         await layout(focus,a);
         assert.match(await page.locator("#focusRows").innerText(),language === "en" ? /Row/ : /ردیف/);
-        assert.equal(await page.locator("#focusRows").innerText().split(" · ").length,3);
+        assert.equal((await page.locator("#focusRows").innerText()).split(" · ").length,3);
         assert.match(await page.locator("#focusTourna").textContent(),/Be•••/);
         await page.locator("#exitCardFocus").click();
       }
