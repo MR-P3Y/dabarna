@@ -5957,13 +5957,13 @@ async function submitDepositWithReceipt() {
 async function createWithdraw() {
   const amount = parsePositiveInt(getVal("withdrawAmountInput"));
   const full_name = getVal("withdrawFullNameInput");
-  const ibanRaw = toEnglishDigits(getVal("withdrawIbanInput")).replace(/\\s+/g, "").toUpperCase();
+  const ibanRaw = toEnglishDigits(getVal("withdrawIbanInput")).replace(/\s+/g, "").toUpperCase();
   const iban = ibanRaw || null;
-  const card_number = toEnglishDigits(getVal("withdrawCardInput")).replace(/\\D/g, "").slice(0, 16);
-  const account_number_raw = toEnglishDigits(getVal("withdrawAccountInput")).replace(/[^\\d]/g, "").slice(0, 20);
+  const card_number = toEnglishDigits(getVal("withdrawCardInput")).replace(/\D/g, "").slice(0, 16);
+  const account_number_raw = toEnglishDigits(getVal("withdrawAccountInput")).replace(/[^\d]/g, "").slice(0, 20);
   const account_number = account_number_raw || null;
 
-  if (!amount || amount <= 0) throw new Error("Invalid withdraw amount.");
+  if (!amount || amount <= 0) throw new Error("Invalid withdrawal amount.");
   if (!full_name) throw new Error("Full name is required.");
   if (card_number.length !== 16) throw new Error("Enter all 16 digits of your card number.");
 
