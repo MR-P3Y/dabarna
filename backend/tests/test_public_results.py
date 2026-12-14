@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from tests.test_tracking_center import TrackingTests
 from app.routers import public_results_router as results
+from app.routers.mini_router import router as mini_router
 from app.models.game import Game
 from app.models.game_event import GameEvent
 
@@ -63,3 +64,32 @@ class PublicResultsTests(TrackingTests):
     def test_requires_authentication(self):
         app=FastAPI();app.include_router(results.router)
         with TestClient(app) as client:self.assertEqual(client.get('/mini-api/games/recent-results').status_code,401)
+
+    def test_live_tourna_snapshot_survives_event_window_and_masks_other_winners(self):
+        self.client.app.include_router(mini_router)
+        game = self.db.get(Game, 1)
+        game.status = "RUNNING"
+        game.game_rule = "LINE"
+        game.col_paid = 1
+        game.payout_state_json = {
+            "col": {"winner_card_ids": [1, 999], "winner_user_ids": [1, 2], "amount_total": 30}
+        }
+        self.db.add(GameEvent(id=2, game_id=1, kind="NUMBER_CALLED", payload_json={"number": 20}))
+        self.db.commit()
+        snapshot = "/mini-api/games/1/snapshot?events_limit=1"
+        own = self.client.get(snapshot)
+        self.assertEqual(own.status_code, 200)
+        self.assertEqual(own.json()["state"]["live_tourna"], [{"alias": "us•••", "card": 1, "my_card_id": 1}])
+        self.assertEqual(own.json()["recent_events"][0]["kind"], "NUMBER_CALLED")
+        self.uid = 2
+        self.assertEqual(self.client.get(snapshot).json()["state"]["live_tourna"],
+                         [{"alias": "us•••", "card": 1, "my_card_id": None}])
+        for status, rule, col in [
+            ("RUNNING", "FULL_CARD", game.payout_state_json["col"]),
+            ("ENDED", "LINE", game.payout_state_json["col"]),
+            ("RUNNING", "LINE", {**game.payout_state_json["col"], "absorbed_into_row": True}),
+            ("RUNNING", "LINE", {"winner_card_ids": [1], "winner_user_ids": [2]}),
+        ]:
+            game.status, game.game_rule, game.payout_state_json = status, rule, {"col": col}
+            self.db.commit()
+            self.assertEqual(self.client.get(snapshot).json()["state"]["live_tourna"], [])

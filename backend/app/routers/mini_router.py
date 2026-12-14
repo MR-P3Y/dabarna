@@ -71,6 +71,7 @@ from app.services.game_autopilot_worker import GameAutopilotWorker
 from app.models.game_event import GameEvent
 from app.models.admin_audit import AdminAuditLog
 from app.models.settings import AppSetting
+from app.routers.public_results_router import masked_winner_alias
 from app.models.user import User
 from app.models.wallet import Wallet, WalletTx
 from app.models.rbac import Role, UserRole
@@ -2001,6 +2002,33 @@ def list_my_cards(
     )
 
 
+def _live_tourna(db: Session, game: Game, viewer_id: int) -> list[dict]:
+    if game.status != "RUNNING" or stored_rule(game.game_rule, game.card_layout_version) not in {"LINE", "LEGACY"} or not game.col_paid:
+        return []
+    payout = game.payout_state_json if isinstance(game.payout_state_json, dict) else {}
+    col = payout.get("col")
+    if not isinstance(col, dict) or col.get("absorbed_into_row"):
+        return []
+    card_ids, user_ids = col.get("winner_card_ids"), col.get("winner_user_ids")
+    if not isinstance(card_ids, list) or not isinstance(user_ids, list) or len(card_ids) != len(user_ids):
+        return []
+    owners = {cid: uid for cid, uid in zip(card_ids, user_ids)
+              if type(cid) is int and cid > 0 and type(uid) is int and uid > 0}
+    if not owners:
+        return []
+    rows = db.execute(
+        select(GameCard.id, GameCard.user_id, GameCard.display_serial, User.username, User.first_name)
+        .join(User, User.id == GameCard.user_id)
+        .where(GameCard.game_id == game.id, GameCard.id.in_(owners))
+        .order_by(GameCard.display_serial, GameCard.id)
+    )
+    return [
+        {"alias": masked_winner_alias(username, first_name), "card": serial or cid,
+         "my_card_id": cid if owner == viewer_id else None}
+        for cid, owner, serial, username, first_name in rows if owners[cid] == owner
+    ]
+
+
 @router.get("/games/{game_id}/snapshot", response_model=MiniGameSnapshotOut)
 def game_snapshot(
     game_id: int,
@@ -2083,6 +2111,7 @@ def game_snapshot(
             "called_progress_pct": int(min(100, max(0, called_progress_pct))),
             "nearest_to_win": MiniNearestToWinOut(**nearest_card).model_dump(),
             "live_link_url": live_link_url,
+            "live_tourna": _live_tourna(db, game, user_id),
             "live_link_updated_at": live_link_updated_at,
         }
     )
