@@ -47,7 +47,7 @@ jobs:
           "$RUNNER_TEMP/pr79qa/node_modules/.bin/playwright" install --with-deps chromium
       - name: Bilingual wallet and negative-path browser tests
         env:
-          PLAYWRIGHT_MODULE: ${{ runner.temp }}/pr79qa/node_modules/playwright/index.js
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/pr79qa/node_modules/playwright/index.mjs
         run: |
           set -Eeuo pipefail
           node dev/qa/simple-wallet-browser.mjs
