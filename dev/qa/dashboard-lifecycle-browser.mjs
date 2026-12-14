@@ -201,6 +201,7 @@ async function scenario(language) {
     assert.equal(await page.locator("#liveState .last-number-pop").count(), 0);
     assert.equal(await page.locator("#liveLinkAnchor").getAttribute("href"), null);
     assert.match(await page.locator("#liveState").innerText(), language === "fa" ? /در انتظار بازی فعال/ : /Waiting for an active game/);
+    await page.locator("#pastGamesPanel > summary").click();
     await page.locator('[data-result-game="101"]').waitFor({state:"visible"});
 
     games = [game(103,"LOBBY")];

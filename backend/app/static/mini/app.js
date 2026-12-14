@@ -326,24 +326,21 @@ const UI_TEXT = {
   walletBalanceLabel: "موجودی فعلی",
   depositFlowTitle: "واریز به کیف پول",
   depositFlowDesc:
-    "۱) مبلغ دلخواه تومان وارد کنید. ۲) کارت مقصد را انتخاب کنید. ۳) رسید را آپلود کنید. ۴) ثبت نهایی.",
+    "مبلغ را بزنید، کارت‌به‌کارت کنید، بعد رسید را بفرستید.",
   depositAmountLabel: "مبلغ واریز (تومان)",
-  depositDestinationLabel: "انتخاب کارت معرفی‌شده",
+  depositDestinationLabel: "به این کارت پول بزنید",
   copyDepositCardBtn: "کپی شماره کارت",
-  depositReceiptLabel: "آپلود رسید",
-  depositSubmitLabel: "ثبت واریزی",
-  submitDepositBtn: "ثبت واریزی",
+  depositReceiptLabel: "عکس رسید",
+  submitDepositBtn: "ثبت واریز",
   withdrawFlowTitle: "برداشت از کیف پول",
   withdrawFlowDesc:
-    "۱) مبلغ ۲) اطلاعات مقصد ۳) بازبینی ۴) ثبت نهایی",
+    "مبلغ و شماره کارت خودتان را بنویسید.",
   withdrawLabel: "مبلغ برداشت (تومان)",
-  withdrawTargetLabel: "اطلاعات مقصد برداشت",
   withdrawFullNameLabel: "نام و نام خانوادگی",
   withdrawCardLabel: "شماره کارت",
   withdrawIbanLabel: "شبا (اختیاری)",
   withdrawAccountLabel: "شماره حساب (اختیاری)",
-  withdrawReviewLabel: "بازبینی اطلاعات",
-  withdrawSubmitLabel: "ثبت نهایی برداشت",
+  withdrawReviewLabel: "قبل از ثبت، نگاه کنید",
   submitWithdrawBtn: "ثبت برداشت",
   depositRequestsTitle: "درخواست‌های واریز",
   withdrawRequestsTitle: "درخواست‌های برداشت",
@@ -398,10 +395,10 @@ function localizeShell() {
   });
 
   const placeholders = {
-    depositAmountInput: "مثلا 500000",
-    withdrawAmountInput: "مثلا 300000",
+    depositAmountInput: "مثلاً ۵۰٬۰۰۰",
+    withdrawAmountInput: "مثلاً ۵۰٬۰۰۰",
     withdrawFullNameInput: "نام و نام خانوادگی",
-    withdrawCardInput: "شماره کارت 16 رقمی",
+    withdrawCardInput: "شماره کارت ۱۶ رقمی",
     withdrawIbanInput: "IRxxxxxxxxxxxxxxxxxxxxxxxx",
     withdrawAccountInput: "شماره حساب (اختیاری)",
     adminCallNumberInput: "عدد بین 1 تا 90",
@@ -1609,13 +1606,12 @@ function renderDepositDestinationHint() {
   const owner = String(selected.account_name || "-");
   const card = prettyCardNumber(selected.card_number);
   const title = String(selected.title || selected.id || "مقصد");
-  setHint("depositDestinationHint", "برای واریز، شماره کارت را کپی کنید و سپس رسید را بارگذاری کنید.");
+  setHint("depositDestinationHint", "");
   if (selectEl) selectEl.classList.add("has-selection");
   if (copyBtn) copyBtn.disabled = false;
   if (cardBox) {
     cardBox.classList.remove("hidden");
     cardBox.innerHTML = `
-      <div class="destination-selected-head">کارت انتخاب‌شده</div>
       <div class="destination-selected-title">${safeText(title)}</div>
       <div class="destination-selected-meta">${safeText(bank)} | ${safeText(owner)}</div>
       <div class="destination-selected-number">${ltrNumberHtml(card)}</div>
@@ -1671,40 +1667,20 @@ function renderWithdrawPreview() {
   const ibanRaw = toEnglishDigits(getVal("withdrawIbanInput")).replace(/\s+/g, "").toUpperCase();
   const accountRaw = toEnglishDigits(getVal("withdrawAccountInput")).replace(/[^\d]/g, "").slice(0, 20);
   const review = getEl("withdrawReviewCard");
+  const complete = Boolean(amount > 0 && fullName && cardRaw.length === 16);
+  const step = getEl("withdrawReviewStep");
+  if (step) step.hidden = !complete;
   if (review) {
-    review.innerHTML = `
-      <div class="withdraw-review-row">
-        <span>مبلغ</span>
-        <strong>${safeText(amount > 0 ? toman(amount) : "-")}</strong>
-      </div>
-      <div class="withdraw-review-row">
-        <span>نام و نام خانوادگی</span>
-        <strong>${safeText(fullName || "-")}</strong>
-      </div>
-      <div class="withdraw-review-row">
-        <span>شماره کارت</span>
-        <strong dir="ltr">${safeText(cardRaw ? prettyCardNumber(cardRaw) : "-")}</strong>
-      </div>
-      <div class="withdraw-review-row">
-        <span>شبا</span>
-        <strong dir="ltr">${safeText(ibanRaw || "-")}</strong>
-      </div>
-      <div class="withdraw-review-row">
-        <span>شماره حساب</span>
-        <strong>${safeText(accountRaw || "-")}</strong>
-      </div>
-    `;
+    review.hidden = !complete;
+    review.innerHTML = complete ? `
+      <div class="withdraw-review-row"><span>مبلغ</span><strong>${safeText(toman(amount))}</strong></div>
+      <div class="withdraw-review-row"><span>صاحب کارت</span><strong>${safeText(fullName)}</strong></div>
+      <div class="withdraw-review-row"><span>کارت</span><strong dir="ltr">${safeText(prettyCardNumber(cardRaw))}</strong></div>
+      ${ibanRaw ? `<div class="withdraw-review-row"><span>شبا</span><strong dir="ltr">${safeText(ibanRaw)}</strong></div>` : ""}
+      ${accountRaw ? `<div class="withdraw-review-row"><span>شماره حساب</span><strong>${safeText(accountRaw)}</strong></div>` : ""}
+    ` : "";
   }
-
-  const missing = [];
-  if (!amount || amount <= 0) missing.push("مبلغ");
-  if (!fullName) missing.push("نام");
-  if (!cardRaw || cardRaw.length !== 16) missing.push("کارت ۱۶ رقمی");
-  if (missing.length) {
-    setHint("withdrawPreviewHint", `تکمیل موارد ضروری: ${missing.join("، ")}`);
-    return;
-  }
-  setHint("withdrawPreviewHint", "اطلاعات کامل است. ثبت نهایی را انجام دهید.", "success");
+  setHint("withdrawPreviewHint", complete ? "درست است؟ دکمهٔ ثبت برداشت را بزنید." : "");
 }
 
 async function readFileAsDataUrl(file) {
@@ -2019,6 +1995,9 @@ function drawGamesOverview(items) {
     const status = String(game.status || "").toUpperCase();
     if (status === "LOBBY" || status === "RUNNING") counts[status]++;
   }
+  const filters = getEl("gamesOverview");
+  if (filters) filters.hidden = !counts.LOBBY || !counts.RUNNING;
+  if (!counts[selectedGameFilter] || filters?.hidden) selectedGameFilter = "ALL";
   const owned = Array.from(state.myCardsByGame.values()).reduce((sum, count) => sum + count, 0);
   const badge = getEl("navCardsCount");
   if (badge) {
@@ -2054,14 +2033,14 @@ function renderAutomationTimeline() {
       .map(([label, value, target]) => `<div class="readiness-line"><span>${label}</span><b>${toFaDigits(value)} / ${toFaDigits(target)}</b><progress aria-label="${label}" value="${Number(value)}" max="${Number(target)}"></progress></div>`).join("");
     if (box.innerHTML !== html) box.innerHTML = html;
   }
-  const games = getEl("gamesList");
-  if (!games) return;
+  const guide = getEl("gamesGuideText")?.closest("details");
+  if (!guide) return;
   let root = getEl("automationTimeline");
   if (!root) {
     root = document.createElement("div");
     root.id = "automationTimeline";
     root.className = "automation-timeline";
-    games.before(root);
+    guide.append(root);
   }
   root.innerHTML = automationItems.map((item, index) => {
     const view = automationClock(item, Date.now() + gameStartCountdownServerOffsetMs, automationReceivedAt);
@@ -2220,6 +2199,7 @@ function drawGames(items) {
       ({ LOBBY: 1, RUNNING: 2, ENDED: 3 }[String(g?.status || "").toUpperCase()] ?? 4);
     return rank(a) - rank(b) || Number(b?.id || 0) - Number(a?.id || 0);
   });
+  const openDetails = new Set([...root.querySelectorAll(".game-info-details[open]")].map(el => el.dataset.gameId));
   root.innerHTML = sorted.map((g) => {
     const gid = Number(g.id);
     const snap = state.gameSnapshots.get(gid);
@@ -2251,26 +2231,29 @@ function drawGames(items) {
           <span class="game-state ${statusClass}">${safeText(statusLabel(statusKey))}</span>
         </div>
         ${autopilotGameStartClockHtml(g, startClock)}
-        <div class="rule-chip-v2 rule-chip-${safeText(ruleMeta.rule.toLowerCase())}">
-          <strong>${safeText(ruleMeta.label)}</strong>
-          <span>${safeText(ruleMeta.description)}</span>
-        </div>
         <div class="game-kpis">
           <div class="kpi"><div class="label">قیمت هر کارت</div><div class="value">${safeText(toman(price))}</div></div>
           <div class="kpi"><div class="label">جایزه فعلی</div><div class="value">${safeText(toman(g.prize_pool || 0))}</div></div>
-          <div class="kpi"><div class="label">کارت‌های فروخته‌شده</div><div class="value">${safeText(toFaDigits(soldCards))}</div></div>
+        </div>
+        <div class="game-hero-actions">
+          <button type="button" class="small-btn primary open-btn" data-game-id="${gid}" data-action="${isLobby ? "buy" : "live"}">
+            ${safeText(primaryLabel)}
+          </button>
+          ${myCards > 0 ? `<button type="button" class="small-btn game-open-my-cards" data-game-id="${gid}">کارت‌های من</button>` : ""}
+        </div>
+        <details class="game-info-details simple-details" data-game-id="${gid}" ${openDetails.has(String(gid)) ? "open" : ""}>
+          <summary>قوانین و جزئیات</summary>
+        <div class="rule-chip-v2 rule-chip-${safeText(ruleMeta.rule.toLowerCase())}">
+          <strong>${safeText(ruleMeta.label)}</strong>
+          <span>${safeText(ruleMeta.description)}</span>
         </div>
         <div class="game-hero-details">
           <span>بازیکنان: <strong>${players > 0 ? safeText(toFaDigits(players)) : "—"}</strong></span>
           <span>کمیسیون: <strong>${safeText(commission)}</strong></span>
           ${myCards > 0 ? `<span>کارت‌های شما: <strong>${safeText(toFaDigits(myCards))}</strong></span>` : ""}
         </div>
-        <div class="game-hero-actions">
-          <button type="button" class="small-btn ${isLobby ? "primary cta-big" : ""} open-btn" data-game-id="${gid}" data-action="${isLobby ? "buy" : "live"}">
-            ${safeText(primaryLabel)}
-          </button>
-          ${myCards > 0 ? `<button type="button" class="small-btn game-open-my-cards" data-game-id="${gid}">کارت‌های من</button>` : ""}
-        </div>
+          <div class="game-hero-details"><span>کارت فروخته‌شده: <strong>${safeText(toFaDigits(soldCards))}</strong></span></div>
+        </details>
       </article>
     `;
   }).join("");
@@ -3028,6 +3011,7 @@ function renderTournaResult(rows, fresh = false) {
 function renderLive(snapshot, options = {}) {
   const stateBox = getEl("liveState");
   if (!stateBox) return;
+  getEl("liveDetailPanel").hidden = false;
 
   const game = snapshot.game;
   const st = snapshot.state || {};
@@ -3132,6 +3116,11 @@ function selectLiveGame(gid) {
 }
 
 function clearLiveDashboard() {
+  const details = getEl("liveDetailPanel");
+  if (details) {
+    details.hidden = true;
+    details.open = false;
+  }
   if (liveGameMeta) liveGameMeta.textContent = "-";
   for (const id of ["gameTimeline", "liveInsights", "liveEvents"]) getEl(id)?.replaceChildren();
   const box = getEl("liveState");
@@ -4518,13 +4507,15 @@ function setDepositMode(mode) {
     description.textContent = normalized === "crypto"
       ? "۱) مبلغ شارژ ۲) انتخاب شبکه ۳) دریافت مبلغ دقیق و آدرس پرداخت"
       : normalized === "bank"
-        ? "۱) مبلغ دلخواه ۲) انتخاب کارت مقصد ۳) آپلود رسید ۴) ثبت نهایی"
+        ? "مبلغ را بزنید، کارت‌به‌کارت کنید، بعد رسید را بفرستید."
         : "در حال حاضر روش واریز فعالی وجود ندارد.";
   }
 }
 
 function syncDepositMethodAvailability() {
   const available = depositMethodAvailability();
+  const methodSwitch = document.querySelector(".deposit-mode-switch");
+  if (methodSwitch) methodSwitch.hidden = !(available.bank && available.crypto);
   const bankBtn = getEl("bankDepositModeBtn");
   const cryptoBtn = getEl("cryptoDepositModeBtn");
   if (bankBtn) {
@@ -5659,6 +5650,7 @@ function drawDepositDestinations(payload) {
 
   const items = Array.isArray(payload?.items) ? payload.items : [];
   state.depositDestinations = items;
+  el.hidden = items.length <= 1;
   const prev = getVal("depositDestinationSelect");
 
   if (!items.length) {
@@ -5712,6 +5704,7 @@ function bindGameJourney() {
   getEl("purchaseLive")?.addEventListener("click", () => openLiveBarGame(purchasedGameId).catch(err => showToast(localizeApiError(err.message), "error")));
   getEl("journeyWallet")?.addEventListener("click", () => {
     walletReturnGameId = Number(state.selectedGameId || 0);
+    selectWalletFlow("deposit");
     getEl("walletGameReturn").hidden = !walletReturnGameId;
     getEl("walletGameReturnLabel").textContent = `پس از شارژ، به بازی ${gameDisplayRef(walletReturnGameId)} برگردید؛ خرید خودکار انجام نمی‌شود.`;
     switchToView("wallet");
@@ -5926,9 +5919,9 @@ async function submitDepositWithReceipt() {
   }
 
   if (receiptUploaded) {
-    setHint("depositSubmitHint", `واریزی #${depositId} با موفقیت ثبت شد و رسید هم پیوست شد. در صف بررسی ادمین قرار گرفت.`, "success");
+    setHint("depositSubmitHint", `درخواست ${toFaDigits(depositId)} و عکس رسید ثبت شد. در انتظار بررسی.`, "success");
   } else {
-    setHint("depositSubmitHint", `واریزی #${depositId} ثبت شد و در صف بررسی ادمین قرار گرفت. اگر رسید پیوست نشده باشد، ادمین با موجودی همراه‌بانک بررسی می‌کند.`, "success");
+    setHint("depositSubmitHint", `درخواست ${toFaDigits(depositId)} ثبت شد. رسید به آن پیوست نشد. وضعیت را در «پیگیری و تاریخچه پول» ببینید.`, "success");
   }
 
   await Promise.allSettled([
@@ -5949,7 +5942,7 @@ async function createWithdraw() {
 
   if (!amount || amount <= 0) throw new Error("مبلغ برداشت نامعتبر است.");
   if (!full_name) throw new Error("نام و نام خانوادگی الزامی است.");
-  if (!card_number) throw new Error("شماره کارت الزامی است.");
+  if (card_number.length !== 16) throw new Error("شماره کارت را کامل بنویسید. ۱۶ رقم است.");
 
   setHint("withdrawSubmitHint", "در حال ثبت...");
 
@@ -5972,7 +5965,7 @@ async function createWithdraw() {
   setVal("withdrawAccountInput", "");
   renderWithdrawPreview();
 
-  setHint("withdrawSubmitHint", `درخواست برداشت #${res.id} ثبت شد.`, "success");
+  setHint("withdrawSubmitHint", `درخواست ${toFaDigits(res.id)} ثبت شد. در انتظار بررسی.`, "success");
   await refreshWallet();
 }
 
@@ -10721,22 +10714,37 @@ function wireWalletDynamic() {
 
 function configureDepositReceiptPicker() {
   const input = getEl("depositReceiptFileInput");
+  const button = getEl("chooseDepositReceiptBtn");
   const hint = getEl("depositReceiptPickerHint");
-  const pickerLabel = document.querySelector(".receipt-picker-btn span");
-  if (!input) return;
+  if (!input || !button) return;
+  const mobile = /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
+  input.accept = mobile ? "image/*" : "image/*,.pdf";
+  button.textContent = mobile ? "انتخاب عکس رسید" : "انتخاب عکس یا فایل رسید";
+  if (hint) hint.textContent = "عکس باید خوانا باشد و مبلغ پرداخت در آن دیده شود.";
+  button.addEventListener("click", () => input.click());
+}
 
-  const ua = String(navigator.userAgent || "").toLowerCase();
-  const isMobileLike = /android|iphone|ipad|ipod|mobile/.test(ua) || Boolean(tg?.platform && String(tg.platform).toLowerCase() !== "tdesktop");
+function selectWalletFlow(target) {
+  const isWithdraw = target === "withdraw";
+  getEl("customerDepositFlow").hidden = isWithdraw;
+  getEl("customerWithdrawFlow").hidden = !isWithdraw;
+  document.querySelectorAll(".wallet-jump-btn").forEach(button => {
+    const current = (button.dataset.target === "withdraw") === isWithdraw;
+    button.classList.toggle("primary", current);
+    button.setAttribute("aria-pressed", String(current));
+  });
+}
 
-  if (isMobileLike) {
-    input.setAttribute("accept", "image/*");
-    // Do not set "capture": capture usually opens the camera. For receipt screenshots we want the gallery/file picker.
-    if (hint) hint.textContent = "اسکرین‌شات رسید را از گالری انتخاب کن. عکس واضح و خوانا باشد.";
-    if (pickerLabel) pickerLabel.textContent = "انتخاب عکس رسید از گالری";
-  } else {
-    input.setAttribute("accept", "image/*,.pdf");
-    if (hint) hint.textContent = "در لپ‌تاپ، عکس رسید یا PDF پرداخت را انتخاب کن.";
-    if (pickerLabel) pickerLabel.textContent = "انتخاب رسید از فایل";
+async function submitWalletRequest(buttonId, hintId, action) {
+  const button = getEl(buttonId);
+  if (!button || button.disabled) return;
+  button.disabled = true;
+  try {
+    await action();
+  } catch (error) {
+    setLocalError(hintId, error);
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -10752,9 +10760,8 @@ function wireWalletUxHelpers() {
 
   document.querySelectorAll(".wallet-jump-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const target = btn.getAttribute("data-target") === "withdraw" ? ".withdraw-flow" : ".deposit-flow";
-      const el = document.querySelector(target);
-      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      selectWalletFlow(btn.dataset.target);
+      getEl(btn.getAttribute("aria-controls"))?.scrollIntoView({ block: "nearest" });
       triggerLightHaptic("success");
     });
   });
@@ -10821,15 +10828,14 @@ function wireWalletUxHelpers() {
         box.innerHTML = "";
         return;
       }
-      const name = safeText(file.name || "رسید انتخاب‌شده");
-      const sizeKb = Math.max(1, Math.round(Number(file.size || 0) / 1024));
+      const name = safeText(file.name || "عکس رسید");
       if (String(file.type || "").startsWith("image/")) {
         state.receiptPreviewUrl = URL.createObjectURL(file);
-        box.innerHTML = `<strong>رسید انتخاب شد</strong><div>${name} — ${safeText(sizeKb)} KB</div><img src="${state.receiptPreviewUrl}" alt="پیش‌نمایش رسید" /><small>اگر مبلغ، تاریخ یا شماره پیگیری خوانا نیست، عکس واضح‌تری انتخاب کن.</small>`;
+        box.innerHTML = `<strong>عکس آمادهٔ ارسال است</strong><img src="${state.receiptPreviewUrl}" alt="پیش‌نمایش عکس رسید" />`;
       } else {
-        box.innerHTML = `<strong>فایل رسید انتخاب شد</strong><div>${name} — ${safeText(sizeKb)} KB</div><small>اگر فایل PDF است، مطمئن شو مبلغ و شماره پیگیری داخل آن مشخص است.</small>`;
+        box.innerHTML = `<strong>فایل آمادهٔ ارسال است</strong><bdi>${name}</bdi>`;
       }
-      setHint("depositSubmitHint", "رسید انتخاب شد. ثبت واریزی را بزن. اگر رسید پیوست نشد، ادمین با موجودی همراه‌بانک بررسی می‌کند.", "success");
+      setHint("depositSubmitHint", "برای فرستادن رسید، ثبت واریز را بزنید.", "success");
       box.classList.remove("hidden");
       triggerLightHaptic("success");
     });
@@ -10927,11 +10933,11 @@ async function boot() {
   bind("refreshRecentResults", "click", () => refreshRecentResults());
   bindGameJourney();
   bind("buyCardsBtn", "click", () => buySelectedGame().catch((e) => setLocalError("buyStatusHint", e)));
-  bind("submitDepositBtn", "click", () => submitDepositWithReceipt().catch((e) => setLocalError("depositSubmitHint", e)));
+  bind("submitDepositBtn", "click", () => submitWalletRequest("submitDepositBtn", "depositSubmitHint", submitDepositWithReceipt));
   bind("createCryptoInvoiceBtn", "click", () => createCryptoInvoice().catch((e) => setLocalError("cryptoSubmitHint", e)));
   bind("depositDestinationSelect", "change", renderDepositDestinationHint);
   bind("copyDepositCardBtn", "click", () => copySelectedDepositCard().catch((e) => setLocalError("depositDestinationHint", e)));
-  bind("submitWithdrawBtn", "click", () => createWithdraw().catch((e) => setLocalError("withdrawSubmitHint", e)));
+  bind("submitWithdrawBtn", "click", () => submitWalletRequest("submitWithdrawBtn", "withdrawSubmitHint", createWithdraw));
   bind("refreshAdminBtn", "click", () => runManualRefresh("refreshAdminBtn", () => refreshAdminPanel()).catch(() => {}));
   bind("adminOpsRefreshBtn", "click", () => runManualRefresh("adminOpsRefreshBtn", () => refreshAdminOpsDashboard()).catch(() => {}));
   bind("adminGameModeManualBtn", "click", () => setAdminGameMode("MANUAL"));

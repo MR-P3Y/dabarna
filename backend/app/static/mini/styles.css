@@ -7721,3 +7721,31 @@ html[data-theme="light"] .mini-card-grid.v2 .num-chip.empty-cell {
 @media (prefers-reduced-motion: reduce) {
   .tourna-fresh { animation: none; }
 }
+
+/* Customer wallet and game dashboard defaults */
+#view-wallet .wallet-flow-grid { grid-template-columns: minmax(0, 1fr); }
+#view-wallet .wallet-quick-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#view-wallet .wallet-quick-actions button,
+#view-wallet .receipt-picker-btn,
+#submitDepositBtn,
+#submitWithdrawBtn { min-height: 44px; }
+#view-wallet .wallet-flow-grid [hidden],
+#gamesOverview.game-filters[hidden] { display: none; }
+#chooseDepositReceiptBtn,
+#submitDepositBtn,
+#submitWithdrawBtn { width: 100%; }
+#chooseDepositReceiptBtn { border-style: dashed; }
+#customerWithdrawFlow .deposit-step,
+#bankDepositPanel .deposit-step.final { grid-template-columns: minmax(0, 1fr); }
+.simple-details > summary {
+  cursor: pointer;
+  padding-block: .55rem;
+  font-weight: 650;
+}
+.live-detail-panel, .game-info-details, .wallet-history, .withdraw-optional {
+  margin-block: .5rem;
+  border-block-start: 1px solid var(--theme-line);
+}
+.game-hero-v2 .game-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.content:has(> #view-games.active) > #liveGameBar { display: none; }
+#view-wallet.crypto-payment-active .wallet-history { display: none; }

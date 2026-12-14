@@ -7,7 +7,7 @@
     <script src="./language.js?v=20261124" defer></script>
     <title>Toofan Dabarna Mini App</title>
     <link rel="stylesheet" href="./tracking.css?v=20261125results" />
-    <link rel="stylesheet" href="./styles.css?v=unified-blue-20261123&amp;card-layout=20261211&amp;tourna=20261214" />
+    <link rel="stylesheet" href="./styles.css?v=unified-blue-20261123&amp;card-layout=20261211&amp;tourna=20261214&amp;simple-wallet=2" />
     <link rel="stylesheet" href="./ux-v2.css?v=remaining-ux-v1&amp;automation=20261113&amp;editor=20261114&amp;player=20261125results" />
     <link rel="stylesheet" href="./language.css?v=20261124" />
   </head>
@@ -123,16 +123,22 @@
               <div id="buyStatusHint" class="step-hint"></div>
             </div>
             <div id="liveActionHint" class="step-hint"></div>
-            <div id="gameTimeline" class="game-timeline"></div>
+
             <div id="liveState" class="live-state"></div>
-            <div id="liveInsights" class="live-insights"></div>
+
             <div id="liveLinkSection" class="live-link hidden">
               <a id="liveLinkAnchor" class="small-btn primary" href="#" target="_blank" rel="noopener noreferrer">Watch live stream</a>
               <div id="liveLinkMeta" class="meta"></div>
             </div>
-            <div id="liveEvents" class="events-list"></div>
+            <details id="liveDetailPanel" class="simple-details live-detail-panel" hidden>
+              <summary>More about this game</summary>
+              <div id="gameTimeline" class="game-timeline"></div>
+              <div id="liveInsights" class="live-insights"></div>
+              <div id="liveEvents" class="events-list"></div>
+            </details>
           </article>
-          <article class="glass panel">
+          <details id="pastGamesPanel" class="glass panel simple-details">
+            <summary>Past results and game information</summary>
             <div class="panel-head">
               <h2 id="recentStatsTitle">Last 5 games: stats and winners</h2><button id="refreshRecentResults" class="small-btn" type="button">Refresh</button>
             </div>
@@ -143,7 +149,7 @@
               <h2 id="trustPanelTitle">Trust indicators</h2>
             </div>
             <div id="trustStrip" class="trust-strip"></div>
-          </article>
+          </details>
 
         </section>
 
@@ -221,9 +227,9 @@
               <span id="walletBalanceLabel">Current balance</span>
               <strong id="walletBalance">-</strong>
             </div>
-            <div class="wallet-quick-actions">
-              <button class="small-btn primary wallet-jump-btn" data-target="deposit" type="button">Add wallet funds</button>
-              <button class="small-btn wallet-jump-btn" data-target="withdraw" type="button">Withdrawal request</button>
+            <div class="wallet-quick-actions" role="group" aria-label="Wallet actions">
+              <button class="small-btn primary wallet-jump-btn" data-target="deposit" aria-controls="customerDepositFlow" aria-pressed="true" type="button">Deposit</button>
+              <button class="small-btn wallet-jump-btn" data-target="withdraw" aria-controls="customerWithdrawFlow" aria-pressed="false" type="button">Withdraw</button>
             </div>
 
             <details class="quick-guide quick-guide-collapse">
@@ -231,10 +237,10 @@
               <p id="walletGuideText">Follow the steps in order and track the status of your deposit or withdrawal requests.</p>
             </details>
             <div class="wallet-flow-grid">
-              <div class="deposit-flow flow-card">
+              <div id="customerDepositFlow" class="deposit-flow flow-card">
                 <div class="deposit-flow-head">
                   <h3 id="depositFlowTitle">Deposit to wallet</h3>
-                  <p id="depositFlowDesc">1) Amount 2) Destination card 3) Upload receipt 4) Submit</p>
+                  <p id="depositFlowDesc">Enter the amount, transfer the money, then attach the receipt.</p>
                 </div>
 
                 <div class="deposit-mode-switch" role="tablist" aria-label="Deposit method">
@@ -245,20 +251,7 @@
                 <div id="depositUnavailableNote" class="step-hint hidden" role="status">No deposit methods are active. You can still track previous requests and history.</div>
 
                 <div id="bankDepositPanel" class="deposit-mode-panel">
-                  <div class="crypto-guide-card crypto-guide-card-main bank-deposit-guide" aria-label="Bank card deposit guide">
-                    <div class="crypto-guide-badge">Guide</div>
-                    <div class="crypto-guide-copy">
-                      <strong>How do bank card deposits work?</strong>
-                      <p>Enter an amount in toman, choose and copy the destination card, then submit a clear receipt from your gallery or files.</p>
-                      <ul>
-                        <li>The receipt amount must match the submitted amount.</li>
-                        <li>The tracking number or payment time must be visible on the receipt.</li>
-                        <li>Funds are added to your wallet after admin review.</li>
-                      </ul>
-                    </div>
-                  </div>
-
-                <div class="deposit-step">
+                  <div class="deposit-step">
                   <div class="deposit-step-no">1</div>
                   <div class="deposit-step-body">
                     <label id="depositAmountLabel" for="depositAmountInput">Amount (toman)</label>
@@ -275,7 +268,7 @@
                 <div class="deposit-step">
                   <div class="deposit-step-no">2</div>
                   <div class="deposit-step-body">
-                    <label id="depositDestinationLabel" for="depositDestinationSelect">Choose destination card</label>
+                    <label id="depositDestinationLabel" for="depositDestinationSelect">Transfer to this card</label>
                     <div class="deposit-destination-row">
                       <select id="depositDestinationSelect"></select>
                       <button id="copyDepositCardBtn" class="small-btn" type="button">Copy card number</button>
@@ -288,26 +281,19 @@
                 <div class="deposit-step">
                   <div class="deposit-step-no">3</div>
                   <div class="deposit-step-body">
-                    <label id="depositReceiptLabel" for="depositReceiptFileInput">Payment receipt</label>
-                    <div class="deposit-receipt-help">
-                      <strong>Upload receipt</strong>
-                      <span id="depositReceiptPickerHint">On mobile, choose the receipt photo from your gallery. On a computer, select an image or PDF.</span>
-                    </div>
-                    <input id="depositReceiptFileInput" type="file" accept="image/*,.pdf" />
-                    <label class="receipt-picker-btn" for="depositReceiptFileInput">
-                      <span>Choose receipt from gallery / files</span>
-                      <small>Receipt image or PDF</small>
-                    </label>
-                    <div id="receiptPreview" class="receipt-preview hidden"></div>
+                    <strong id="depositReceiptLabel">Receipt photo</strong>
+                    <p id="depositReceiptPickerHint" class="step-hint">Choose a clear photo of your receipt.</p>
+                    <input id="depositReceiptFileInput" type="file" accept="image/*,.pdf" hidden tabindex="-1" />
+                    <button id="chooseDepositReceiptBtn" class="receipt-picker-btn small-btn" type="button" aria-describedby="depositReceiptPickerHint">Choose receipt photo</button>
+                    <div id="receiptPreview" class="receipt-preview hidden" role="status"></div>
                   </div>
                 </div>
 
                 <div class="deposit-step final">
-                  <div class="deposit-step-no">4</div>
                   <div class="deposit-step-body">
-                    <label id="depositSubmitLabel">Submit</label>
+
                     <button id="submitDepositBtn" class="small-btn primary" type="button">Submit deposit</button>
-                    <div id="depositSubmitHint" class="step-hint"></div>
+                    <div id="depositSubmitHint" class="step-hint" role="status"></div>
                   </div>
                 </div>
                 </div>
@@ -322,6 +308,8 @@
                       <button id="resumeCryptoInvoiceBtn" class="small-btn" type="button">Continue payment</button>
                     </div>
 
+                    <details class="simple-details crypto-guide-details">
+                      <summary>Help with crypto payments</summary>
                     <div class="crypto-guide-card crypto-guide-card-main" aria-label="Crypto payment guide">
                       <div class="crypto-guide-badge">Guide</div>
                       <div class="crypto-guide-copy">
@@ -339,6 +327,8 @@
                       <strong>Secure wallet connection</strong>
                       <span>Toofan Dabarna cannot access your password, recovery phrase or private key. Payment requires your final confirmation inside your wallet.</span>
                     </div>
+
+                    </details>
 
                     <section class="crypto-create-section" aria-labelledby="cryptoNetworkTitle">
                       <div class="crypto-section-head">
@@ -406,26 +396,13 @@
                 </div>
               </div>
 
-              <div class="withdraw-flow flow-card">
+              <div id="customerWithdrawFlow" class="withdraw-flow flow-card" hidden>
                 <div class="withdraw-flow-head">
                   <h3 id="withdrawFlowTitle">Withdraw from wallet</h3>
-                  <p id="withdrawFlowDesc">1) Amount 2) Destination 3) Review 4) Submit</p>
-                </div>
-
-                <div class="crypto-guide-card withdraw-guide-card" aria-label="Wallet withdrawal guide">
-                  <div class="crypto-guide-badge">Guide</div>
-                  <div class="crypto-guide-copy">
-                    <strong>How do bank card withdrawals work?</strong>
-                    <p>Enter the withdrawal amount and your own card details, then review them before submitting.</p>
-                    <ul>
-                      <li>The cardholder name must match the withdrawal information.</li>
-                      <li>Withdrawals are paid after admin review; their status appears here.</li>
-                    </ul>
-                  </div>
+                  <p id="withdrawFlowDesc">Enter the amount and your own card details.</p>
                 </div>
 
                 <div class="deposit-step">
-                  <div class="deposit-step-no">1</div>
                   <div class="deposit-step-body">
                     <label id="withdrawLabel" for="withdrawAmountInput">Amount (toman)</label>
                     <input id="withdrawAmountInput" type="text" inputmode="numeric" min="1" autocomplete="off" />
@@ -433,40 +410,42 @@
                 </div>
 
                 <div class="deposit-step">
-                  <div class="deposit-step-no">2</div>
                   <div class="deposit-step-body">
-                    <label id="withdrawTargetLabel">Withdrawal destination details</label>
+
                     <label id="withdrawFullNameLabel" for="withdrawFullNameInput">Full name</label>
-                    <input id="withdrawFullNameInput" type="text" />
+                    <input id="withdrawFullNameInput" type="text" autocomplete="name" />
                     <label id="withdrawCardLabel" for="withdrawCardInput">Card number</label>
-                    <input id="withdrawCardInput" type="text" />
+                    <input id="withdrawCardInput" type="text" inputmode="numeric" dir="ltr" />
+                    <details class="simple-details withdraw-optional">
+                      <summary>IBAN and account number (optional)</summary>
                     <label id="withdrawIbanLabel" for="withdrawIbanInput">IBAN (optional)</label>
                     <input id="withdrawIbanInput" type="text" />
                     <label id="withdrawAccountLabel" for="withdrawAccountInput">Account number (optional)</label>
                     <input id="withdrawAccountInput" type="text" />
+                    </details>
                   </div>
                 </div>
 
-                <div class="deposit-step">
-                  <div class="deposit-step-no">3</div>
+                <div id="withdrawReviewStep" class="deposit-step" hidden>
                   <div class="deposit-step-body">
-                    <label id="withdrawReviewLabel">Review information</label>
+                    <p id="withdrawReviewLabel">Check before submitting</p>
                     <div id="withdrawReviewCard" class="withdraw-review-card"></div>
                     <div id="withdrawPreviewHint" class="step-hint"></div>
                   </div>
                 </div>
 
                 <div class="deposit-step final">
-                  <div class="deposit-step-no">4</div>
                   <div class="deposit-step-body">
-                    <label id="withdrawSubmitLabel">Submit</label>
+
                     <button id="submitWithdrawBtn" class="small-btn primary" type="button">Submit withdrawal</button>
-                    <div id="withdrawSubmitHint" class="step-hint"></div>
+                    <div id="withdrawSubmitHint" class="step-hint" role="status"></div>
                   </div>
                 </div>
               </div>
             </div>
 
+            <details class="simple-details wallet-history">
+              <summary>Track requests and see wallet history</summary>
             <div id="walletTxs" class="stack-list"></div>
 
             <div class="panel-head mt-12">
@@ -483,6 +462,7 @@
               <h2 id="withdrawRequestsTitle">Withdrawal requests</h2>
             </div>
             <div id="withdrawRequestsList" class="stack-list"></div>
+            </details>
           </article>
         </section>
 
@@ -1273,6 +1253,6 @@
     <div id="miniToast" class="mini-toast hidden" role="status" aria-live="polite"></div>
 
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
-    <script src="./app.en.js?v=remaining-ux-v1&amp;automation=20261113&amp;crypto-history=20261113&amp;editor=20261114&amp;players=1&amp;numbering=1&amp;player=20261125results&amp;autopilot-control=20261209-maintenance&amp;lifecycle=20261211&amp;card-intervals=20261211&amp;tourna=20261214" type="module"></script>
+    <script src="./app.en.js?v=remaining-ux-v1&amp;automation=20261113&amp;crypto-history=20261113&amp;editor=20261114&amp;players=1&amp;numbering=1&amp;player=20261125results&amp;autopilot-control=20261209-maintenance&amp;lifecycle=20261211&amp;card-intervals=20261211&amp;tourna=20261214&amp;simple-wallet=2" type="module"></script>
   </body>
 </html>
